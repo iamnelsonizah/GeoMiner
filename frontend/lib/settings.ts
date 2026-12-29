@@ -1,4 +1,4 @@
-import type { AreaGeometry, Settings } from './types';
+import type { AreaGeometry, RunInfo, Settings } from './types';
 import { DEFAULT_MODEL, EVIDENCE, MODELS } from './models';
 
 export const MAX_HA = 50000;
@@ -12,6 +12,12 @@ export function defaultSettings(): Settings {
     topPercent: 5, minAreaHa: 2, maskVegetation: true, excludeMines: true, weights: null,
   };
 }
+
+/** The settings that reproduce a finished run made with the model's own weights. */
+export const settingsOf = (r: RunInfo): Settings => ({
+  model: r.model, startDate: r.start_date, endDate: r.end_date, topPercent: r.top_percent, minAreaHa: r.min_area_ha,
+  maskVegetation: r.mask_vegetation, excludeMines: r.exclude_mines, weights: null,
+});
 
 export const toPayload = (area: AreaGeometry, s: Settings) => ({
   geometry: area, commodity: s.model, start_date: s.startDate, end_date: s.endDate,

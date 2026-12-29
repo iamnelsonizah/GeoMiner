@@ -16,7 +16,7 @@ const TIERS: Record<number, string> = {
 const FIELD: [FieldStatus, string][] = [['unchecked', 'Not checked'], ['supported', 'Supported'], ['rejected', 'Rejected']];
 
 interface Props {
-  result: AnalysisResult; stale: boolean; explain: boolean;
+  result: AnalysisResult; saved: boolean; stale: boolean; explain: boolean;
   selected: FollowUpArea | null; onSelect: (a: FollowUpArea | null) => void; onZoom: (a: FollowUpArea) => void;
   notes: FieldNotes; onNote: (id: string, note: FieldNote) => void;
   reading: PointReading | null; onCloseReading: () => void;
@@ -38,6 +38,7 @@ export default function ResultsPanel(p: Props) {
         {!judged && <p className="mt-2 text-[15px] leading-relaxed">There is not enough flagged ground to tell a real signal from chance. The ranking below only compares places inside your area.</p>}
         {judged && found === 0 && <p className="mt-2 text-[15px] leading-relaxed">No area here is clearly stronger than ordinary dry ground. That does not prove the ground is barren: ore can be buried or give no surface signal.</p>}
         <p className="hint mt-1">{r.run.model_name}, {formatHa(r.coverage.area_ha)}. Scores rank ground within this area only. They are not probabilities.</p>
+        {p.saved && <p className="hint mt-1">Saved example, analysed on {new Date(r.run.generated_at_utc).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}.</p>}
         {p.stale && <p className="mt-3 rounded-md bg-copper-wash px-3 py-2 text-[13px] text-copper">You have changed the settings since this run. Run again to update.</p>}
         {r.warnings.map((w) => (
           <p key={w} className="mt-3 flex gap-2 rounded-md bg-copper-wash px-3 py-2 text-[13px] leading-snug text-copper"><TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden /> {w}</p>

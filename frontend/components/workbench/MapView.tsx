@@ -47,6 +47,16 @@ function evidenceTiles(url: string, area: AreaGeometry, options: L.TileLayerOpti
   return layer;
 }
 
+/** Saved examples come as one picture over their rectangle instead of map tiles. */
+function evidenceLayer(url: string, area: AreaGeometry, options: L.TileLayerOptions, onState?: (s: DrawState) => void): L.TileLayer | L.ImageOverlay {
+  if (url.includes('{z}')) return evidenceTiles(url, area, options, onState);
+  const picture = L.imageOverlay(url, latLngBounds(boundsOf(area)), { pane: 'evidence', opacity: options.opacity, zIndex: options.zIndex });
+  picture.on('add', () => onState?.('drawing'));
+  picture.on('load remove', () => onState?.('idle'));
+  picture.on('error', () => onState?.('failed'));
+  return picture;
+}
+
 export interface View { key: number; bounds: Bounds }
 
 interface Props {
@@ -125,11 +135,11 @@ export default function MapView(p: Props) {
   }, [p.area]);
 
   const raster = p.layer && p.result ? p.result.layers[p.layer] : null;
-  const tile = useRef<L.TileLayer | null>(null);
+  const tile = useRef<L.TileLayer | L.ImageOverlay | null>(null);
   const layerBounds = p.result?.run.geometry;
   useEffect(() => {
     const m = map.current; if (!m || !raster || !layerBounds) return;
-    const t = evidenceTiles(raster, layerBounds, { opacity: live.current.opacity }, (state) => live.current.onDrawState(state)).addTo(m);
+    const t = evidenceLayer(raster, layerBounds, { opacity: live.current.opacity }, (state) => live.current.onDrawState(state)).addTo(m);
     tile.current = t;
     return () => { t.remove(); tile.current = null; };
   }, [raster, layerBounds]);
@@ -138,7 +148,7 @@ export default function MapView(p: Props) {
   const overlayUrls = p.result ? p.overlays.map((k) => p.result!.layers[k]).filter(Boolean).join('\n') : '';
   useEffect(() => {
     const m = map.current; if (!m || !overlayUrls || !layerBounds) return;
-    const ts = overlayUrls.split('\n').map((u) => evidenceTiles(u, layerBounds, { zIndex: 5, opacity: 0.8 }).addTo(m));
+    const ts = overlayUrls.split('\n').map((u) => evidenceLayer(u, layerBounds, { zIndex: 5, opacity: 0.8 }).addTo(m));
     return () => ts.forEach((t) => t.remove());
   }, [overlayUrls, layerBounds]);
 

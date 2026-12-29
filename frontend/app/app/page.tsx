@@ -10,10 +10,10 @@ import ResultsPanel from '@/components/workbench/ResultsPanel';
 import LayerPanel, { Ramp, isRamped, layerName } from '@/components/workbench/LayerPanel';
 import PlaceSearch from '@/components/workbench/PlaceSearch';
 import type { Basemap, DrawState, Tool, View } from '@/components/workbench/MapView';
-import { checkServer, geotiffLink, inspectPoint, runAnalysis, type ServerState } from '@/lib/api';
+import { checkServer, geotiffLink, inspectPoint, loadExample, runAnalysis, type ServerState } from '@/lib/api';
 import { areaHa, boundsOf, fromBbox, parseBoundary, formatHa } from '@/lib/geo';
 import { EXAMPLES, MODELS, type Example } from '@/lib/models';
-import { MAX_HA, MIN_HA, decodeShare, defaultSettings, encodeShare, toPayload } from '@/lib/settings';
+import { MAX_HA, MIN_HA, decodeShare, defaultSettings, encodeShare, settingsOf, toPayload } from '@/lib/settings';
 import type { AnalysisResult, AreaGeometry, FieldNote, FieldNotes, FollowUpArea, PointReading, Settings } from '@/lib/types';
 
 const MapView = dynamic(() => import('@/components/workbench/MapView'), { ssr: false, loading: () => <div className="h-full bg-[#cdd5d1]" /> });
@@ -31,7 +31,7 @@ export default function Workbench() {
   const [tool, setTool] = useState<Tool>('pan');
   const [view, setView] = useState<View>({ key: 0, bounds: [-125, -45, 150, 55] });
   const [server, setServer] = useState<ServerState>('checking');
-  const [run, setRun] = useState<{ result: AnalysisResult; area: AreaGeometry; settings: Settings; key: string } | null>(null);
+  const [run, setRun] = useState<{ result: AnalysisResult; area: AreaGeometry; settings: Settings; key: string; saved: boolean } | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [selected, setSelected] = useState<FollowUpArea | null>(null);
@@ -50,12 +50,42 @@ export default function Workbench() {
   const [copied, setCopied] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const inspectSeq = useRef(0);
+  const exampleSeq = useRef(0);
 
   const goTo = useCallback((bounds: View['bounds']) => setView((v) => ({ key: v.key + 1, bounds })), []);
   const ha = useMemo(() => areaHa(area), [area]);
   const key = useMemo(() => (area ? JSON.stringify(toPayload(area, settings)) : ''), [area, settings]);
   const areaOk = ha >= MIN_HA && ha <= MAX_HA;
   const running = startedAt !== null;
+
+  const show = useCallback((result: AnalysisResult, used: { area: AreaGeometry; settings: Settings }, saved: boolean) => {
+    const runKey = JSON.stringify(toPayload(used.area, used.settings));
+    inspectSeq.current++;
+    setRun({ result, ...used, key: runKey, saved });
+    setSelected(null); setReading(null); setPoint(null); setInspecting(false);
+    setLayer('score'); setOverlays(['areas']);
+    goTo(boundsOf(used.area));
+    let kept: FieldNotes = {};
+    try { kept = JSON.parse(localStorage.getItem(`geominer_notes:${runKey}`) ?? '{}'); } catch { /* unreadable notes are ignored */ }
+    setNotes(kept);
+    setPane('results');
+  }, [goTo]);
+
+  const openExample = useCallback(async (e: Example) => {
+    const id = ++exampleSeq.current;
+    const exampleArea = fromBbox(e.bbox);
+    abort.current?.abort();
+    setArea(exampleArea); setSettings({ ...defaultSettings(), model: e.model }); setMessage(null); setTool('pan'); goTo(e.bbox);
+    try {
+      const result = await loadExample(e.id);
+      if (id !== exampleSeq.current) return;
+      const used = settingsOf(result.run);
+      setSettings(used);
+      show(result, { area: exampleArea, settings: used }, true);
+    } catch {
+      if (id === exampleSeq.current) setMessage('The saved result did not load. Choose Analyse this area to run it instead.');
+    }
+  }, [goTo, show]);
 
   // Restore saved preferences and any shared link once the browser is available.
   useEffect(() => {
@@ -65,9 +95,9 @@ export default function Workbench() {
     const shared = decodeShare(window.location.hash);
     const example = EXAMPLES.find((e) => `#example=${e.id}` === window.location.hash);
     if (shared) { setArea(shared.area); setSettings(shared.settings); goTo(boundsOf(shared.area)); }
-    else if (example) { setArea(fromBbox(example.bbox)); setSettings((s) => ({ ...s, model: example.model })); goTo(example.bbox); }
+    else if (example) openExample(example);
     /* eslint-enable react-hooks/set-state-in-effect */
-  }, [goTo]);
+  }, [goTo, openExample]);
 
   useEffect(() => {
     let live = true;
@@ -84,32 +114,24 @@ export default function Workbench() {
 
   useEffect(() => () => abort.current?.abort(), []);
 
-  const takeArea = (g: AreaGeometry, zoom = true) => { setArea(g); setMessage(null); if (zoom) goTo(boundsOf(g)); };
+  const takeArea = (g: AreaGeometry, zoom = true) => { exampleSeq.current++; setArea(g); setMessage(null); if (zoom) goTo(boundsOf(g)); };
 
   const onFile = async (f: File) => {
     if (f.size > 5e6) return setMessage('That file is over 5 MB. Export only the boundary and try again.');
     try { takeArea(parseBoundary(f.name, await f.text())); } catch (e) { setMessage((e as Error).message.startsWith('bad') ? 'The coordinates in this file could not be read.' : (e as Error).message); }
   };
 
-  const onExample = (e: Example) => { setSettings((s) => ({ ...s, model: e.model, weights: null })); takeArea(fromBbox(e.bbox)); };
-
   const start = async () => {
     if (!area || !areaOk || running) return;
-    const used = { area, settings, key };
+    const used = { area, settings };
+    exampleSeq.current++;
     const controller = new AbortController();
     abort.current = controller;
     setStartedAt(Date.now()); setMessage(null); setTool('pan');
     try {
       const result = await runAnalysis(area, settings, controller.signal);
-      inspectSeq.current++;
-      setRun({ result, ...used });
-      setSelected(null); setReading(null); setPoint(null); setInspecting(false);
-      setLayer('score'); setOverlays(['areas']);
-      goTo(boundsOf(used.area));
-      let saved: FieldNotes = {};
-      try { saved = JSON.parse(localStorage.getItem(`geominer_notes:${key}`) ?? '{}'); } catch { /* unreadable notes are ignored */ }
-      setNotes(saved);
-      setPane('results');
+      if (controller.signal.aborted) return;
+      show(result, used, false);
     } catch (e) {
       if (!controller.signal.aborted) setMessage((e as Error).message);
     } finally { setStartedAt(null); }
@@ -178,7 +200,7 @@ export default function Workbench() {
         <aside className={`${pane === 'setup' ? 'flex' : 'hidden'} w-full shrink-0 flex-col border-r border-line bg-sheet lg:flex lg:w-[340px]`} aria-label="Set up">
           <div className="min-h-0 flex-1 overflow-y-auto">
             <SetupPanel settings={settings} onChange={(patch) => setSettings((s) => ({ ...s, ...patch }))} areaHa={ha} tool={tool}
-              onTool={(t) => { setTool(t); if (t !== 'pan') setPane('map'); }} onClear={() => setArea(null)} onFile={onFile} onExample={onExample} explain={explain} />
+              onTool={(t) => { setTool(t); if (t !== 'pan') setPane('map'); }} onClear={() => { exampleSeq.current++; setArea(null); }} onFile={onFile} onExample={openExample} explain={explain} />
           </div>
           <div className="shrink-0 border-t border-line p-4">
             {(server === 'offline' || server === 'outdated') && <p className="mb-3 text-[13px] leading-snug text-copper">{SERVER_TEXT[server]}</p>}
@@ -218,7 +240,7 @@ export default function Workbench() {
 
         {run && (
           <aside className={`${pane === 'results' ? 'block' : 'hidden'} w-full shrink-0 overflow-y-auto border-l border-line bg-sheet lg:block lg:w-[380px]`} aria-label="Results">
-            <ResultsPanel result={run.result} stale={run.key !== key} explain={explain} selected={selected} onSelect={(a) => (a ? select(a.target_id) : setSelected(null))} onZoom={zoomTo}
+            <ResultsPanel result={run.result} saved={run.saved} stale={run.key !== key} explain={explain} selected={selected} onSelect={(a) => (a ? select(a.target_id) : setSelected(null))} onZoom={zoomTo}
               notes={notes} onNote={onNote} reading={reading} onCloseReading={() => { setReading(null); setPoint(null); }} onGeoTiff={onGeoTiff} />
           </aside>
         )}

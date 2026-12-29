@@ -44,6 +44,16 @@ npm install && NEXT_PUBLIC_BACKEND_URL=http://localhost:8000 npm run dev
 
 Then open http://localhost:3000.
 
+## Saved examples
+
+The five examples open from results saved in `frontend/public/examples`, so they need no Earth Engine quota. After changing the engine, the models or `frontend/lib/examples.json`, save them again from `backend/` (needs Earth Engine access and `cwebp`):
+
+```bash
+python export_examples.py
+```
+
+`test_frontend_sync.py` fails when they are out of date.
+
 ## Deploying
 
 Version 2 changed the API, and 2.1 added the check against ordinary ground. Deploy the backend and frontend together: the new frontend will not run against an older backend.

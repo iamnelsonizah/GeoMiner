@@ -1,0 +1,7 @@
+[
+  {"id": "cuprite", "name": "Cuprite", "place": "Nevada, USA", "model": "epithermal_au", "bbox": [-117.29, 37.46, -117.11, 37.6], "why": "The classic teaching site for mineral mapping from space. Compare the alunite–kaolinite and silica layers."},
+  {"id": "relincho", "name": "Relincho", "place": "Atacama, Chile", "model": "porphyry_cu_au", "bbox": [-70.45, -28.6, -70.2, -28.45], "why": "An undeveloped porphyry copper deposit in bare desert, so the signal is not a mine."},
+  {"id": "goldfield", "name": "Goldfield", "place": "Nevada, USA", "model": "epithermal_au", "bbox": [-117.28, 37.65, -117.12, 37.79], "why": "A historic high-sulfidation gold district with a broad alteration halo."},
+  {"id": "veladero", "name": "Veladero", "place": "San Juan, Argentina", "model": "epithermal_au", "bbox": [-69.97, -29.49, -69.79, -29.33], "why": "A known miss. The model ranks the area of this large gold mine poorly. Work out why."},
+  {"id": "pilbara", "name": "Pilbara", "place": "Western Australia", "model": "lithium_pegmatite", "bbox": [119.64, -21.12, 119.84, -20.94], "why": "Pegmatite country. Shows how weak indirect lithium evidence is."}
+]

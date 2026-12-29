@@ -32,6 +32,13 @@ async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promi
   throw new Error('The analysis server returned an error. Run again in a minute.');
 }
 
+/** A finished run published with the website, so it needs no analysis server. */
+export async function loadExample(id: string): Promise<AnalysisResult> {
+  const r = await fetch(`/examples/${id}/result.json`, { signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw new Error('missing');
+  return r.json();
+}
+
 export const runAnalysis = (area: AreaGeometry, s: Settings, signal: AbortSignal) =>
   post<AnalysisResult>('/api/prospectivity', toPayload(area, s), signal);
 export const inspectPoint = (area: AreaGeometry, s: Settings, lat: number, lon: number) =>

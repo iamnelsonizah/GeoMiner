@@ -47,17 +47,6 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      # The unused sign-in code has old lint errors. Drop these patterns when it is removed.
-      - name: Lint
-        run: >-
-          npx eslint .
-          --ignore-pattern "legacy_auth_api/**"
-          --ignore-pattern "app/login/**"
-          --ignore-pattern "app/signup/**"
-          --ignore-pattern "app/forgot-password/**"
-          --ignore-pattern "lib/AuthContext.tsx"
-          --ignore-pattern "lib/auth.ts"
-          --ignore-pattern "lib/db.ts"
-          --ignore-pattern "lib/email.ts"
+      - run: npm run lint -- --max-warnings 0
       # The build also checks types.
       - run: npm run build

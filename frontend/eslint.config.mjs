@@ -9,6 +9,7 @@ const eslintConfig = defineConfig([
     ".next/**",
     "out/**",
     "build/**",
+    "frontend/**", // copy of the built site, made by npm run build
     "next-env.d.ts",
   ]),
 ]);

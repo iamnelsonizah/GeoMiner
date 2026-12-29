@@ -1,0 +1,21 @@
+{
+  "metric": "Percentage of ground in a roughly 20 x 20 km window whose 1.5 km mean score is lower than at the deposit. 50 is chance, 100 is best.",
+  "imagery_period": ["2024-01-01", "2025-01-01"],
+  "measured_on": "2026-12-29",
+  "note": "Development sites informed the default weights. Held-out sites did not. Seven held-out sites is too few to establish accuracy, and three of the five models have no benchmark at all.",
+  "sites": [
+    {"name": "Filo del Sol", "country": "Argentina", "model": "porphyry_cu_au", "set": "development", "v1": 73.2, "v2": 81.8},
+    {"name": "Taca Taca", "country": "Argentina", "model": "porphyry_cu_au", "set": "development", "v1": 80.8, "v2": 86.1},
+    {"name": "Altar", "country": "Argentina", "model": "porphyry_cu_au", "set": "development", "v1": 97.0, "v2": 99.8},
+    {"name": "Los Azules", "country": "Argentina", "model": "porphyry_cu_au", "set": "development", "v1": 71.7, "v2": 74.8},
+    {"name": "Cuprite", "country": "USA", "model": "epithermal_au", "set": "development", "v1": 91.4, "v2": 96.3},
+    {"name": "Goldfield", "country": "USA", "model": "epithermal_au", "set": "development", "v1": 95.3, "v2": 97.8},
+    {"name": "Agua Rica", "country": "Argentina", "model": "porphyry_cu_au", "set": "held_out", "v1": 71.3, "v2": 72.9},
+    {"name": "Relincho", "country": "Chile", "model": "porphyry_cu_au", "set": "held_out", "v1": 86.6, "v2": 97.6},
+    {"name": "El Morro", "country": "Chile", "model": "porphyry_cu_au", "set": "held_out", "v1": 38.5, "v2": 47.2},
+    {"name": "Reko Diq", "country": "Pakistan", "model": "porphyry_cu_au", "set": "held_out", "v1": 62.2, "v2": 52.5},
+    {"name": "Pascua Lama", "country": "Chile–Argentina", "model": "epithermal_au", "set": "held_out", "v1": 98.3, "v2": 99.6},
+    {"name": "Veladero", "country": "Argentina", "model": "epithermal_au", "set": "held_out", "v1": 5.1, "v2": 25.7},
+    {"name": "El Indio", "country": "Chile", "model": "epithermal_au", "set": "held_out", "v1": 90.8, "v2": 92.0}
+  ]
+}

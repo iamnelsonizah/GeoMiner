@@ -126,8 +126,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Distinguish heavy Earth Engine computation endpoints
         is_heavy = (
             path.startswith("/api/prospectivity") or
-            path.startswith("/api/spectral-indices") or
-            path.startswith("/api/structural-layers")
+            path.startswith("/api/export")
         )
 
         client_ip = self.limiter.get_client_ip(request)

@@ -38,7 +38,7 @@ def test_aoi_extent_guardrail_bbox():
         "commodity": "porphyry_cu_au",
         "bbox": [-71.0, -25.0, -69.0, -23.0]
     })
-    assert response.status_code == 422, f"Expected 422, got {response.status_code}: {response.text}"
+    assert response.status_code == 422, response.text
     detail = response.json()["detail"].lower()
     assert "exceeds maximum" in detail or "50,000" in detail
     print("[PASS] AOI bbox extent guardrail (422 for > 50,000 ha bbox)")
@@ -56,10 +56,28 @@ def test_aoi_extent_guardrail_polygon():
         "commodity": "porphyry_cu_au",
         "aoi": oversized_polygon
     })
-    assert response.status_code == 422, f"Expected 422, got {response.status_code}: {response.text}"
+    assert response.status_code == 422, response.text
     detail = response.json()["detail"].lower()
     assert "exceeds maximum" in detail or "50,000" in detail
     print("[PASS] AOI polygon extent guardrail (422 for > 50,000 ha polygon)")
+
+def test_missing_area_is_rejected_not_defaulted():
+    response = client.post("/api/prospectivity", json={"commodity": "porphyry_cu_au"})
+    assert response.status_code == 422
+    assert "no area" in response.json()["detail"].lower()
+
+def test_bad_inputs_are_rejected():
+    box = [-69.7, -28.6, -69.6, -28.5]
+    bad = [
+        {"bbox": box, "commodity": "unobtainium"},
+        {"bbox": box, "start_date": "2024-06-01", "end_date": "2024-01-01"},
+        {"bbox": box, "custom_weights": {"sericite": 0}},
+        {"bbox": box, "custom_weights": {"made_up": 1}},
+        {"bbox": [10, 10, 10.001, 10.001]},
+        {"aoi": [[0, 0], [0.1, 0.1], [0.1, 0], [0, 0.1]]},
+    ]
+    for payload in bad:
+        assert client.post("/api/prospectivity", json=payload).status_code == 422, payload
 
 def test_rate_limiter():
     rate_limiter.reset()
@@ -83,5 +101,7 @@ if __name__ == "__main__":
     test_get_commodities()
     test_aoi_extent_guardrail_bbox()
     test_aoi_extent_guardrail_polygon()
+    test_missing_area_is_rejected_not_defaulted()
+    test_bad_inputs_are_rejected()
     test_rate_limiter()
     print("All GeoMiner backend safeguard tests passed successfully!")

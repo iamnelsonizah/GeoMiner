@@ -17,8 +17,8 @@ KAZAKHSTAN_PORPHYRY_BASELINE: Dict[str, Any] = {
     "default_imagery_period": {"start": "2023-01-01", "end": "2024-01-01"},
     "available_evidence": [
         "Sentinel-2 SR Harmonized spectral indicators",
-        "NASADEM/SRTM terrain context",
-        "Sentinel-1 GRD surface-roughness diagnostic (not a ranking feature)",
+        "ASTER L1T shortwave and thermal indicators, 2000 to 2008",
+        "Copernicus GLO-30 terrain and lineaments",
     ],
     "candidate_public_sources": [
         {

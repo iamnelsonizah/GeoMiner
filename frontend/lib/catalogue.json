@@ -1,0 +1,157 @@
+{
+  "groups": {
+    "alteration": "Alteration",
+    "iron": "Iron oxides",
+    "structure": "Structure"
+  },
+  "evidence": {
+    "sericite": {
+      "name": "Sericite / illite",
+      "group": "alteration",
+      "source": "ASTER",
+      "formula": "(B5 + B7) / B6",
+      "meaning": "Al-OH absorption at 2.20 µm. Typical of phyllic alteration, but also of muscovite schist and clay soils."
+    },
+    "advanced_argillic": {
+      "name": "Alunite / kaolinite",
+      "group": "alteration",
+      "source": "ASTER",
+      "formula": "(B4 + B6) / B5",
+      "meaning": "Absorption at 2.16 µm. Typical of advanced argillic alteration, but also of deep tropical weathering."
+    },
+    "propylitic": {
+      "name": "Chlorite / epidote / carbonate",
+      "group": "alteration",
+      "source": "ASTER",
+      "formula": "(B7 + B9) / B8",
+      "meaning": "Mg-OH and carbonate absorption at 2.33 µm. Typical of propylitic halos, but also of limestone and mafic rock."
+    },
+    "silica": {
+      "name": "Quartz / silica",
+      "group": "alteration",
+      "source": "ASTER thermal",
+      "formula": "B11² / (B10 × B12)",
+      "meaning": "Quartz emissivity feature at 8–9 µm. Responds to silicification and equally to quartz sand or sandstone. 90 m pixels."
+    },
+    "hydroxyl_clay": {
+      "name": "Hydroxyl minerals (undivided)",
+      "group": "alteration",
+      "source": "Sentinel-2",
+      "formula": "B11 / B12",
+      "meaning": "Clay, mica or carbonate may be present. Sentinel-2 cannot tell which. Dry vegetation also raises it."
+    },
+    "ferric_iron": {
+      "name": "Ferric iron oxides",
+      "group": "iron",
+      "source": "Sentinel-2",
+      "formula": "B4 / B2",
+      "meaning": "Hematite, goethite or jarosite staining. Red beds and laterite respond as strongly as leached caps."
+    },
+    "gossan_index": {
+      "name": "Oxidised / gossan response",
+      "group": "iron",
+      "source": "Sentinel-2",
+      "formula": "B11 / B4",
+      "meaning": "High SWIR relative to red, as in goethitic gossan. Many dark oxidised rocks look alike."
+    },
+    "ferrous_iron": {
+      "name": "Ferrous iron silicates",
+      "group": "iron",
+      "source": "Sentinel-2",
+      "formula": "B12 / B8 + B3 / B4",
+      "meaning": "Fe²⁺-bearing silicates such as chlorite, amphibole and pyroxene."
+    },
+    "lineament_density": {
+      "name": "Lineament density",
+      "group": "structure",
+      "source": "Copernicus GLO-30",
+      "formula": "line length per km², 1 km radius",
+      "meaning": "Straight terrain breaks. May follow faults, but also ridges, bedding and roads."
+    },
+    "lineament_intersections": {
+      "name": "Lineament trend mixing",
+      "group": "structure",
+      "source": "Copernicus GLO-30",
+      "formula": "density × (1 − alignment), 1 km radius",
+      "meaning": "High where lineaments of different trend occur together. Not a mapped fault intersection."
+    }
+  },
+  "models": {
+    "porphyry_cu_au": {
+      "name": "Porphyry copper",
+      "elements": "Cu-Mo-Au",
+      "description": "Large intrusion-centred systems: sericite and clay alteration with an oxidised, iron-stained cap.",
+      "look_for": "A broad sericite zone with iron oxides, ideally passing outward to chlorite and epidote.",
+      "limits": "Pre-mineral cover, forest and snow hide the signal.",
+      "weights": {
+        "advanced_argillic": 0.3,
+        "sericite": 0.2,
+        "hydroxyl_clay": 0.2,
+        "ferric_iron": 0.15,
+        "gossan_index": 0.05,
+        "lineament_density": 0.05,
+        "lineament_intersections": 0.05
+      }
+    },
+    "epithermal_au": {
+      "name": "Epithermal gold",
+      "elements": "Au-Ag",
+      "description": "Shallow volcanic-hosted veins and breccias with alunite–kaolinite alteration and silica.",
+      "look_for": "Alunite–kaolinite around resistant silica, along a structural trend.",
+      "limits": "Low-sulfidation veins are often narrower than one pixel.",
+      "weights": {
+        "advanced_argillic": 0.35,
+        "sericite": 0.1,
+        "silica": 0.15,
+        "hydroxyl_clay": 0.15,
+        "ferric_iron": 0.15,
+        "lineament_density": 0.05,
+        "lineament_intersections": 0.05
+      }
+    },
+    "lithium_pegmatite": {
+      "name": "Lithium pegmatite",
+      "elements": "Li-Cs-Ta",
+      "description": "Evolved granitic dykes, mapped indirectly through mica, quartz and structure.",
+      "look_for": "Mica and quartz responses aligned with lineaments near a granite margin.",
+      "limits": "Spodumene has no diagnostic feature in these bands. Dykes are usually narrower than a pixel. Weakest of the five models.",
+      "weights": {
+        "sericite": 0.4,
+        "silica": 0.25,
+        "hydroxyl_clay": 0.15,
+        "lineament_density": 0.1,
+        "lineament_intersections": 0.1
+      }
+    },
+    "iron_gossan": {
+      "name": "Iron oxide",
+      "elements": "Fe",
+      "description": "Iron formation, hematite–goethite outcrop and gossan over oxidised sulfides.",
+      "look_for": "Strong, continuous ferric response that follows bedding or structure.",
+      "limits": "Laterite, red soils and ferricrete give the same response. Magnetite is dark and may be missed.",
+      "weights": {
+        "ferric_iron": 0.55,
+        "gossan_index": 0.3,
+        "ferrous_iron": 0.05,
+        "lineament_density": 0.05,
+        "lineament_intersections": 0.05
+      }
+    },
+    "vms_base_metals": {
+      "name": "Volcanogenic massive sulfide",
+      "elements": "Cu-Zn-Pb",
+      "description": "Seafloor sulfide lenses with sericite–chlorite footwall alteration and gossan.",
+      "look_for": "Gossan next to sericite and chlorite in volcanic rocks.",
+      "limits": "Lenses are small and commonly buried. Metamorphic mica and chlorite mimic the footwall.",
+      "weights": {
+        "sericite": 0.25,
+        "propylitic": 0.15,
+        "hydroxyl_clay": 0.1,
+        "ferric_iron": 0.25,
+        "gossan_index": 0.15,
+        "lineament_density": 0.05,
+        "lineament_intersections": 0.05
+      }
+    }
+  }
+}

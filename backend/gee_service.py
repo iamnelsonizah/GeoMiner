@@ -1,7 +1,7 @@
 import os
 import logging
 import base64
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict
 import ee
 from dotenv import load_dotenv
 
@@ -70,110 +70,71 @@ def initialize_gee() -> bool:
         return False
 
 
-def mask_s2_clouds(image: ee.Image) -> ee.Image:
-    """
-    Masks clouds, shadows, snow and cirrus using QA60 plus Sentinel-2's scene
-    classification layer.  Ratio-based mineral indices are especially sensitive
-    to residual cloud/shadow pixels, so scene classification is not optional.
-    """
-    qa = image.select('QA60')
-    cloud_bit_mask = 1 << 10
-    cirrus_bit_mask = 1 << 11
-    qa_clear = qa.bitwiseAnd(cloud_bit_mask).eq(0).And(qa.bitwiseAnd(cirrus_bit_mask).eq(0))
-    scl = image.select('SCL')
-    # Keep saturated/defective, dark, cloud shadow, cloud, cirrus and snow out.
-    scl_clear = (scl.neq(1).And(scl.neq(3)).And(scl.neq(8)).And(scl.neq(9))
-                 .And(scl.neq(10)).And(scl.neq(11)))
-    mask = qa_clear.And(scl_clear)
-    
-    # Scale reflectance values from DN (0-10000) to float (0.0-1.0)
-    return image.updateMask(mask).divide(10000).copyProperties(image, ["system:time_start"])
+DEFAULT_CLEAR_THRESHOLD = 0.60
 
 
-def get_s2_composite(
-    roi: ee.Geometry, 
-    start_date: str = "2023-01-01", 
-    end_date: str = "2024-01-01",
-    cloud_percentage: int = 20
-) -> ee.Image:
-    """
-    Fetches a cloud-masked Sentinel-2 Surface Reflectance median composite over an AOI.
-    Bands: B2 (Blue), B3 (Green), B4 (Red), B8 (NIR), B11 (SWIR1), B12 (SWIR2).
-    Includes automatic cloud-threshold relaxation for cloudy tropical/cordilleran belts.
-    """
-    base_col = (
-        ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
-        .filterBounds(roi)
+def _scale_reflectance(image: ee.Image) -> ee.Image:
+    """Mask cloud, shadow and snow, then convert DN to reflectance."""
+    clear = image.select("cs_cdf").gte(DEFAULT_CLEAR_THRESHOLD)
+    scl = image.select("SCL")
+    # 1 saturated/defective, 3 cloud shadow, 11 snow/ice
+    usable = clear.And(scl.neq(1)).And(scl.neq(3)).And(scl.neq(11))
+    return image.select(["B2", "B3", "B4", "B8", "B11", "B12"]).updateMask(usable).divide(10000)
+
+
+def get_s2_collection(region: ee.Geometry, start_date: str, end_date: str) -> ee.ImageCollection:
+    """Sentinel-2 SR scenes linked to Cloud Score+ per-pixel clarity."""
+    clarity = ee.ImageCollection("GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED")
+    return (
+        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        .filterBounds(region)
         .filterDate(start_date, end_date)
+        .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 40))
+        .linkCollection(clarity, ["cs_cdf"])
     )
-    
-    filtered = base_col.filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', cloud_percentage))
-    
-    # In cloudy cordilleran or tropical belts, relax threshold to 45% if strict filter is empty
-    collection = ee.Algorithms.If(
-        filtered.size().gt(0),
-        filtered,
-        base_col.filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 45))
-    )
-    
-    composite = ee.ImageCollection(collection).map(mask_s2_clouds).median().clip(roi)
-    return composite
 
 
-def get_copernicus_dem(roi: ee.Geometry) -> Dict[str, ee.Image]:
-    """
-    Fetches global 30m Global DEM (NASADEM / SRTM) and computes continuous elevation,
-    slope, aspect, and multi-angle hillshade.
-    """
-    try:
-        dem = ee.Image('NASA/NASADEM_HGT/001').select('elevation').rename('DEM')
-    except Exception:
-        dem = ee.Image('USGS/SRTMGL1_003').rename('DEM')
-    
-    terrain = ee.Terrain.products(dem)
-    slope = terrain.select('slope')
-    aspect = terrain.select('aspect')
-    
-    # Multi-directional hillshades (Azimuth 0, 45, 90, 135 at 45 deg elevation)
-    hs0 = ee.Terrain.hillshade(dem, 0, 45)
-    hs45 = ee.Terrain.hillshade(dem, 45, 45)
-    hs90 = ee.Terrain.hillshade(dem, 90, 45)
-    hs135 = ee.Terrain.hillshade(dem, 135, 45)
-    
-    # Fused multidirectional hillshade (standard exploration geophysical visualization)
-    hs_multi = hs0.multiply(0.25).add(hs45.multiply(0.25)).add(hs90.multiply(0.25)).add(hs135.multiply(0.25)).rename('hillshade_multi')
-    
+def get_s2_composite(collection: ee.ImageCollection) -> ee.Image:
+    """Median of clear observations. Not clipped: kernels need the surroundings."""
+    return collection.map(_scale_reflectance).median()
+
+
+def get_aster_collection(region: ee.Geometry) -> ee.ImageCollection:
+    """Daytime ASTER scenes from before the SWIR detectors failed (April 2008)."""
+    return (
+        ee.ImageCollection("ASTER/AST_L1T_003")
+        .filterBounds(region)
+        .filterDate("2000-03-01", "2008-04-01")
+        .filter(ee.Filter.lt("CLOUDCOVER", 15))
+        .filter(ee.Filter.And(*[
+            ee.Filter.listContains("ORIGINAL_BANDS_PRESENT", b)
+            for b in ("B01", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11", "B12")
+        ]))
+        .limit(40, "CLOUDCOVER")
+    )
+
+
+def get_dem(region: ee.Geometry) -> ee.Image:
+    """Copernicus GLO-30 surface model, mosaicked with its native 30 m grid."""
+    tiles = ee.ImageCollection("COPERNICUS/DEM/GLO30_2024_1").filterBounds(region).select("DEM")
+    return tiles.mosaic().setDefaultProjection(tiles.first().projection()).rename("DEM")
+
+
+def get_land_masks(s2: ee.Image) -> Dict[str, ee.Image]:
+    """Ground that cannot carry a bedrock signal, and known mine footprints."""
+    cover = ee.ImageCollection("ESA/WorldCover/v200").first().select("Map")
+    mndwi = s2.normalizedDifference(["B3", "B11"])
+    water = cover.eq(80).Or(mndwi.gt(0.05)).unmask(0)
+    # Maus et al. (2022): mine polygons digitised from high-resolution imagery.
+    mines = ee.FeatureCollection("projects/sat-io/open-datasets/global-mining/global_mining_polygons")
+    mined = ee.Image(0).byte().paint(mines, 1)
     return {
-        "dem": dem.clip(roi),
-        "slope": slope.clip(roi),
-        "aspect": aspect.clip(roi),
-        "hillshade": hs_multi.clip(roi)
+        "water": water.rename("water"),
+        "built_or_crop": cover.eq(50).Or(cover.eq(40)).unmask(0).rename("built_or_crop"),
+        "mined": mined.rename("mined"),
     }
 
 
-def get_sentinel1_sar(roi: ee.Geometry, start_date: str = "2023-01-01", end_date: str = "2024-01-01") -> ee.Image:
-    """
-    Fetches Sentinel-1 SAR (C-band) Ground Range Detected (GRD) in Interferometric Wide (IW) mode.
-    Returns VV and VH backscatter for surface-roughness interpretation. C-band
-    backscatter does not image subsurface lineaments.
-    """
-    sar = (
-        ee.ImageCollection('COPERNICUS/S1_GRD')
-        .filterBounds(roi)
-        .filterDate(start_date, end_date)
-        .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
-        .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VH'))
-        .filter(ee.Filter.eq('instrumentMode', 'IW'))
-        .select(['VV', 'VH'])
-        .median()
-        .clip(roi)
-    )
-    return sar
-
-
 def get_map_tile_url(image: ee.Image, vis_params: Dict[str, Any]) -> str:
-    """
-    Generates an XYZ slippy tile template URL from a Google Earth Engine image object.
-    """
-    map_id_dict = ee.Image(image).getMapId(vis_params)
-    return map_id_dict['tile_fetcher'].url_format
+    """XYZ tile template for an Earth Engine image."""
+    return ee.Image(image).getMapId(vis_params)["tile_fetcher"].url_format

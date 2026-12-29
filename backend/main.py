@@ -1,61 +1,52 @@
-import os
-import math
+import json
 import logging
-from typing import List, Dict, Any, Optional
-from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException, status
+import math
+import os
+import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timezone
+from pathlib import Path
+from threading import Lock
+from typing import Any, Dict, List, Optional
+
+import ee
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-import ee
+from shapely.geometry import shape
 
-from rate_limiter import IPRateLimiter, RateLimitMiddleware
-
-from gee_service import (
-    initialize_gee, 
-    get_s2_composite, 
-    get_copernicus_dem, 
-    get_sentinel1_sar, 
-    get_map_tile_url
-)
-from spectral_indices import (
-    compute_spectral_indices, 
-    get_spectral_vis_params
-)
-from structural_service import (
-    extract_structural_lineaments, 
-    get_structural_vis_params
-)
-from prospectivity_model import (
-    COMMODITY_PROFILES, 
-    compute_prospectivity_model, 
-    get_prospectivity_vis_params, 
-    extract_target_polygons_from_gee
-)
-from validation import VALIDATION_PROTOCOL
-from validation import leave_one_district_out_splits, validate_occurrence_records
+from analysis import EE_SLOTS, REFERENCE_BUFFER_M, Analysis, NoDataError, parallel
 from baselines import PUBLIC_BASELINES
-
-from contextlib import asynccontextmanager
+from gee_service import get_map_tile_url, initialize_gee
+from prospectivity_model import (
+    COMMODITY_PROFILES, EVIDENCE, GROUPS, HEAT_PALETTE, describe_areas, extract_areas,
+)
+from rate_limiter import IPRateLimiter, RateLimitMiddleware
+from spectral_indices import NDVI_LIMIT, reflectance_vis
+from structural_service import GRID_M
+from validation import VALIDATION_PROTOCOL, leave_one_district_out_splits, validate_occurrence_records
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("GeoMiner")
 
+BENCHMARK = json.loads((Path(__file__).parent / "benchmark_results.json").read_text())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Lifecycle manager for GeoMiner API: initializes Earth Engine on startup."""
-    success = initialize_gee()
-    if success:
-        logger.info("GeoMiner Backend: Google Earth Engine initialized.")
+    if initialize_gee():
+        logger.info("Earth Engine ready.")
     else:
-        logger.warning("GeoMiner Backend: Earth Engine credentials missing or unconfigured.")
+        logger.warning("Earth Engine credentials missing or invalid.")
     yield
-    logger.info("GeoMiner Backend: Shutting down.")
+
 
 app = FastAPI(
-    title="GeoMiner Exploration Backend",
-    description="Cloud-Based Remote Sensing Prospectivity and Mineral Exploration Targeting Engine",
-    version="1.2.0",
-    lifespan=lifespan
+    title="GeoMiner API",
+    description="Relative mineral prospectivity ranking from public satellite data",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
 # Production-safe CORS configuration: supports local dev, custom domain, and cloud preview domains
@@ -89,21 +80,28 @@ rate_limiter = IPRateLimiter(
 app.add_middleware(RateLimitMiddleware, limiter=rate_limiter, enabled=rate_limit_enabled)
 
 
-class ExplorationRequest(BaseModel):
-    bbox: Optional[List[float]] = Field(None, description="Bounding Box [west, south, east, north]")
-    geometry: Optional[Dict[str, Any]] = Field(None, description="GeoJSON Polygon Geometry")
-    aoi: Optional[List[Any]] = Field(None, description="AOI Polygon Coordinates")
-    commodity: str = Field("porphyry_cu_au", description="Deposit model / commodity key")
-    start_date: str = Field("2023-01-01", description="Imagery acquisition start date")
-    end_date: str = Field("2024-01-01", description="Imagery acquisition end date")
-    mask_vegetation: bool = Field(True, description="Whether to mask dense NDVI canopy")
-    apply_solar_correction: bool = Field(False, description="Apply only a scene-specific, validated topographic correction")
-    exclude_mine_infrastructure: bool = Field(True, description="Whether to filter out active open pits, haul roads, and tailings ponds")
-    custom_weights: Optional[Dict[str, float]] = Field(None, description="Custom multi-criteria weights")
-    custom_threshold: Optional[float] = Field(None, description="Ranking-score threshold (0.40 - 0.85); not a probability")
+MAX_AREA_HA = 50_000.0
+MIN_AREA_HA = 100.0
 
-    class Config:
-        extra = "allow"
+
+class ExplorationRequest(BaseModel):
+    geometry: Optional[Dict[str, Any]] = Field(None, description="GeoJSON Polygon or MultiPolygon")
+    aoi: Optional[List[List[float]]] = Field(None, description="Outer ring as [[lon, lat], ...]")
+    bbox: Optional[List[float]] = Field(None, description="[west, south, east, north]")
+    commodity: str = Field("porphyry_cu_au", description="Deposit model key")
+    start_date: date = Field(date(2024, 1, 1), description="First Sentinel-2 acquisition date")
+    end_date: date = Field(date(2025, 1, 1), description="Day after the last acquisition date")
+    mask_vegetation: bool = True
+    exclude_mine_infrastructure: bool = True
+    custom_weights: Optional[Dict[str, float]] = Field(None, description="Relative weight per evidence layer")
+    top_percent: float = Field(5.0, ge=1, le=20, description="Share of scored ground to flag")
+    min_area_ha: float = Field(2.0, ge=0.5, le=100, description="Smallest area to report")
+    max_targets: int = Field(15, ge=1, le=40)
+
+
+class InspectRequest(ExplorationRequest):
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
 
 
 class ValidationSplitRequest(BaseModel):
@@ -111,138 +109,123 @@ class ValidationSplitRequest(BaseModel):
     features: List[Dict[str, Any]] = Field(..., description="GeoJSON occurrence/background features")
 
 
-# Safeguards: 50,000 hectares = 500 km² single-pass exploration limit to protect GEE quotas
-MAX_EXPLORATION_AOI_HA = 50000.0
-MAX_EXPLORATION_AOI_KM2 = 500.0
+def _reject(message: str):
+    raise HTTPException(status_code=422, detail=message)
 
 
-def estimate_polygon_area_ha(coords: List[Any]) -> float:
-    """Calculates spherical polygon area in hectares from [[lon, lat], ...] coordinates."""
-    if not coords or len(coords) < 3:
-        return 0.0
-    try:
-        total = 0.0
-        lat_rad = math.radians(float(coords[0][1]))
-        m_per_deg_lat = 111320.0
-        m_per_deg_lon = 111320.0 * math.cos(lat_rad)
-        n = len(coords)
-        for i in range(n - 1):
-            p1, p2 = coords[i], coords[i + 1]
-            x1, y1 = float(p1[0]) * m_per_deg_lon, float(p1[1]) * m_per_deg_lat
-            x2, y2 = float(p2[0]) * m_per_deg_lon, float(p2[1]) * m_per_deg_lat
-            total += (x1 * y2) - (x2 * y1)
-        p1, p2 = coords[-1], coords[0]
-        x1, y1 = float(p1[0]) * m_per_deg_lon, float(p1[1]) * m_per_deg_lat
-        x2, y2 = float(p2[0]) * m_per_deg_lon, float(p2[1]) * m_per_deg_lat
-        total += (x1 * y2) - (x2 * y1)
-        area_m2 = abs(total) / 2.0
-        return area_m2 / 10000.0
-    except Exception as e:
-        logger.warning(f"Error estimating polygon area: {e}")
-        return 0.0
-
-
-def estimate_bbox_area_ha(west: float, south: float, east: float, north: float) -> float:
-    """Calculates spherical bounding box area in hectares."""
-    mid_lat = (south + north) / 2.0
-    lat_rad = math.radians(mid_lat)
-    width_m = abs(east - west) * 111320.0 * math.cos(lat_rad)
-    height_m = abs(north - south) * 111320.0
-    return (width_m * height_m) / 10000.0
-
-
-def get_ee_geometry(req: ExplorationRequest) -> ee.Geometry:
-    """Helper to convert bounding box, GeoJSON geometry, or AOI coordinates into ee.Geometry."""
-    if req.aoi and len(req.aoi) >= 3:
-        coords = req.aoi
-        # Ensure polygon closure
-        if coords[0] != coords[-1]:
-            coords = coords + [coords[0]]
-        return ee.Geometry.Polygon([coords])
-
+def request_geometry(req: ExplorationRequest) -> Dict[str, Any]:
+    """The requested area as validated GeoJSON. There is no default location."""
     if req.geometry:
-        coords = req.geometry.get("coordinates")
-        geom_type = req.geometry.get("type", "Polygon")
-        if geom_type == "Polygon":
-            return ee.Geometry.Polygon(coords)
-        elif geom_type == "MultiPolygon":
-            return ee.Geometry.MultiPolygon(coords)
-
-    if req.bbox and len(req.bbox) == 4:
-        return ee.Geometry.BBox(req.bbox[0], req.bbox[1], req.bbox[2], req.bbox[3])
-
-    # Default fallback: Escondida Porphyry Deposit Area, Chile
-    return ee.Geometry.BBox(-69.15, -24.35, -68.95, -24.20)
-
-
-def validate_and_get_ee_geometry(req: ExplorationRequest) -> ee.Geometry:
-    """
-    Validates AOI extent and returns bounded ee.Geometry.
-    Enforces a strict 50,000 hectares (500 km²) ceiling to safeguard Google Earth Engine quotas.
-    """
-    # 1. Fast local geometric pre-check (instant rejection without burning GEE quota)
-    if req.aoi and len(req.aoi) >= 3:
-        local_ha = estimate_polygon_area_ha(req.aoi)
-        if local_ha > MAX_EXPLORATION_AOI_HA:
-            raise HTTPException(
-                status_code=422,
-                detail=f"AOI footprint ({local_ha:,.0f} ha / {local_ha/100:,.1f} km²) exceeds the maximum single-pass exploration limit of 50,000 hectares (500 km²) to preserve satellite compute quotas. Please define a more focused target area."
-            )
-    elif req.geometry and req.geometry.get("coordinates"):
-        geom_type = req.geometry.get("type", "Polygon")
-        coords = req.geometry["coordinates"][0] if geom_type == "Polygon" else req.geometry["coordinates"][0][0]
-        local_ha = estimate_polygon_area_ha(coords)
-        if local_ha > MAX_EXPLORATION_AOI_HA:
-            raise HTTPException(
-                status_code=422,
-                detail=f"AOI footprint ({local_ha:,.0f} ha / {local_ha/100:,.1f} km²) exceeds the maximum single-pass exploration limit of 50,000 hectares (500 km²) to preserve satellite compute quotas. Please define a more focused target area."
-            )
+        geometry = req.geometry
+        if geometry.get("type") not in ("Polygon", "MultiPolygon"):
+            _reject("The area must be a Polygon or MultiPolygon.")
+    elif req.aoi and len(req.aoi) >= 3:
+        ring = req.aoi if req.aoi[0] == req.aoi[-1] else req.aoi + [req.aoi[0]]
+        geometry = {"type": "Polygon", "coordinates": [ring]}
     elif req.bbox and len(req.bbox) == 4:
-        west, south, east, north = req.bbox
-        width_deg = abs(east - west)
-        height_deg = abs(north - south)
-        if width_deg > 1.2 or height_deg > 1.2:
-            raise HTTPException(
-                status_code=422,
-                detail=f"AOI bounding box ({width_deg:.1f}° x {height_deg:.1f}°) exceeds maximum single-pass extent. Please zoom in to delineate a localized concession under 50,000 hectares (500 km²)."
-            )
-        local_ha = estimate_bbox_area_ha(west, south, east, north)
-        if local_ha > MAX_EXPLORATION_AOI_HA:
-            raise HTTPException(
-                status_code=422,
-                detail=f"AOI footprint ({local_ha:,.0f} ha / {local_ha/100:,.1f} km²) exceeds the maximum single-pass exploration limit of 50,000 hectares (500 km²) to preserve satellite compute quotas. Please define a more focused target area."
-            )
+        w, s, e, n = req.bbox
+        geometry = {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}
+    else:
+        _reject("No area was supplied. Send a geometry, aoi or bbox.")
 
-    # 2. Authoritative Earth Engine geometry validation (if GEE initialized)
-    geom = get_ee_geometry(req)
-    if initialize_gee():
-        try:
-            bounds = geom.bounds().coordinates().getInfo()[0]
-            west, south, east, north = bounds[0][0], bounds[0][1], bounds[2][0], bounds[2][1]
-            width_deg = abs(east - west)
-            height_deg = abs(north - south)
+    try:
+        polygon = shape(geometry)
+        if polygon.is_empty or not polygon.is_valid:
+            _reject("The area outline crosses itself or is empty.")
+        west, south, east, north = polygon.bounds
+    except HTTPException:
+        raise
+    except Exception:
+        _reject("The area coordinates could not be read.")
+    if not all(map(math.isfinite, (west, south, east, north))) or west < -180 or east > 180 or south < -60 or north > 75:
+        _reject("The area must lie between 60°S and 75°N, with longitude first in each coordinate pair.")
 
-            if width_deg > 1.2 or height_deg > 1.2:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"AOI bounding box ({width_deg:.1f}° x {height_deg:.1f}°) exceeds maximum single-pass extent. Please zoom in or delineate a localized exploration concession boundary under 50,000 ha."
-                )
+    km_per_deg = 111.32
+    area_ha = polygon.area * km_per_deg ** 2 * math.cos(math.radians((south + north) / 2)) * 100
+    if area_ha > MAX_AREA_HA:
+        _reject(f"The area is {area_ha:,.0f} ha, which exceeds maximum of 50,000 ha (500 km²) per run. Draw a smaller one.")
+    if max((east - west) * math.cos(math.radians((south + north) / 2)), north - south) * km_per_deg > 120:
+        _reject("The area is more than 120 km across, which exceeds maximum extent per run. Draw a more compact one.")
+    if area_ha < MIN_AREA_HA:
+        _reject(f"The area is {area_ha:,.0f} ha. Draw at least 100 ha so there is enough ground to compare.")
+    return geometry
 
-            area_m2 = geom.area(maxError=200).getInfo()
-            area_km2 = area_m2 / 1_000_000.0
-            area_ha = area_km2 * 100.0
-            if area_ha > MAX_EXPLORATION_AOI_HA:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"AOI footprint ({area_ha:,.0f} ha / {area_km2:,.1f} km²) exceeds the maximum single-pass exploration limit of 50,000 hectares (500 km²) for high-resolution satellite processing. Please define a more focused target area."
-                )
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.warning(f"Authoritative GEE area check warning: {e}")
 
-    return geom
+def validate_settings(req: ExplorationRequest) -> None:
+    if req.commodity not in COMMODITY_PROFILES:
+        _reject("Unknown deposit model.")
+    if req.end_date <= req.start_date:
+        _reject("The end date must be after the start date.")
+    if (req.end_date - req.start_date).days > 1100:
+        _reject("Use a period of three years or less.")
+    if req.start_date < date(2017, 3, 28):
+        _reject("Sentinel-2 surface reflectance starts on 28 March 2017.")
+    if req.custom_weights is not None:
+        values = req.custom_weights.values()
+        if set(req.custom_weights) - set(EVIDENCE):
+            _reject("Custom weights must use known evidence layers.")
+        if any(not math.isfinite(v) or v < 0 for v in values) or sum(values) <= 0:
+            _reject("Custom weights must be zero or more, with at least one above zero.")
 
+
+class RunCache:
+    """Small in-memory cache. Tile URLs expire, so entries do too."""
+
+    def __init__(self, size: int = 24, ttl_s: int = 3 * 3600):
+        self.size, self.ttl, self.items, self.lock = size, ttl_s, OrderedDict(), Lock()
+
+    def get(self, key: str):
+        with self.lock:
+            hit = self.items.get(key)
+            if hit and time.time() - hit[0] < self.ttl:
+                self.items.move_to_end(key)
+                return hit[1]
+            self.items.pop(key, None)
+
+    def put(self, key: str, value: Any):
+        with self.lock:
+            self.items[key] = (time.time(), value)
+            while len(self.items) > self.size:
+                self.items.popitem(last=False)
+
+
+analyses, responses = RunCache(), RunCache()
+
+
+def _key(req: ExplorationRequest, geometry: Dict[str, Any], scoring_only: bool) -> str:
+    drop = {"geometry", "aoi", "bbox", "lat", "lon"}
+    if scoring_only:
+        drop |= {"min_area_ha", "max_targets"}
+    return json.dumps([geometry, req.model_dump(mode="json", exclude=drop)], sort_keys=True)
+
+
+def get_analysis(req: ExplorationRequest) -> tuple[Analysis, Dict[str, Any]]:
+    geometry = request_geometry(req)
+    validate_settings(req)
+    if not initialize_gee():
+        raise HTTPException(status_code=503, detail="The satellite processing service is not connected.")
+    key = _key(req, geometry, True)
+    analysis = analyses.get(key)
+    if analysis is None:
+        analysis = Analysis(
+            ee.Geometry(geometry, None, False), req.commodity, req.start_date.isoformat(), req.end_date.isoformat(),
+            req.mask_vegetation, req.exclude_mine_infrastructure, req.custom_weights, req.top_percent)
+        analyses.put(key, analysis)
+    return analysis, geometry
+
+
+def as_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, HTTPException):
+        return error
+    if isinstance(error, (NoDataError, ValueError)):
+        return HTTPException(status_code=422, detail=str(error))
+    logger.exception("Analysis failed")
+    text = str(error).lower()
+    if "too many" in text or "quota" in text or "restricted" in text or "concurren" in text:
+        return HTTPException(status_code=503, detail="Earth Engine is at its processing limit. Wait a minute and run again.")
+    if "timed out" in text or "memory" in text:
+        return HTTPException(status_code=504, detail="This area took too long to process. Try a smaller area or a shorter period.")
+    return HTTPException(status_code=500, detail="The analysis failed on the server. Run it again, and if it keeps failing try a different area.")
 
 
 @app.get("/")
@@ -250,58 +233,41 @@ def validate_and_get_ee_geometry(req: ExplorationRequest) -> ee.Geometry:
 @app.get("//health")
 @app.get("/api/health")
 def health_check():
-    """Health check endpoint supporting cloud platforms (Railway, Render, AWS, GCP)."""
-    gee_ok = initialize_gee()
+    ready = initialize_gee()
     return {
-        "status": "healthy" if gee_ok else "degraded",
-        "service": "GeoMiner Exploration Targeting Engine",
-        "engine": "GeoMiner Exploration Targeting Engine v1.2",
+        "status": "healthy" if ready else "degraded",
+        "engine": f"GeoMiner {app.version}",
         "version": app.version,
-        "gee_initialized": gee_ok,
-        "models": list(COMMODITY_PROFILES.keys())
+        "gee_initialized": ready,
+        "models": list(COMMODITY_PROFILES),
     }
 
 
 @app.get("/api/deposit-models")
 def get_deposit_models():
-    """Returns all available mineral deposit models and evidence weighting schemes."""
-    return {"status": "success", "models": COMMODITY_PROFILES}
+    return {"status": "success", "models": COMMODITY_PROFILES, "evidence": EVIDENCE, "groups": GROUPS}
 
 
 @app.get("/api/methodology")
 def get_methodology():
-    """Expose model scope, data provenance and the ML validation contract."""
     return {
         "status": "success",
-        "scope": "Relative remote-sensing prospectivity ranking; not mineral identification or a drill recommendation.",
-        "data_sources": [
-            {"name": "Sentinel-2 SR Harmonized", "role": "surface spectral indicators", "native_resolution_m": 20},
-            {"name": "NASADEM/SRTM", "role": "topographic context and terrain-edge proxy", "native_resolution_m": 30},
-            {"name": "Sentinel-1 GRD", "role": "optional surface-roughness diagnostic; not currently fused into ranking", "native_resolution_m": 10},
-        ],
-        "known_limitations": [
-            "Spectral ratios are non-unique surface indicators and do not identify minerals.",
-            "Terrain-edge crossings are not mapped faults.",
-            "Scores are normalised within each AOI and are not comparable probabilities.",
-            "Mine-disturbance masking is heuristic and requires review in brownfield areas.",
-        ],
+        "scope": "Relative ranking of surface indicators within one area. Not mineral identification, a probability or a drill recommendation.",
+        "evidence": EVIDENCE,
+        "benchmark": BENCHMARK,
         "validation_protocol": VALIDATION_PROTOCOL,
     }
 
 
 @app.get("/api/baselines")
 def get_public_baselines():
-    """Return public study configurations that have not been promoted to ML."""
+    """Public study configurations that have not been promoted to ML."""
     return {"status": "success", "baselines": PUBLIC_BASELINES}
 
 
 @app.post("/api/validation/splits")
 def preview_validation_splits(req: ValidationSplitRequest):
-    """Check a supplied occurrence inventory and return district-held-out splits.
-
-    This endpoint is intentionally stateless. It validates the user's data but
-    does not store it or train a model.
-    """
+    """Check an occurrence inventory and return district-held-out splits. Nothing is stored."""
     errors = validate_occurrence_records(req.features)
     if errors:
         raise HTTPException(status_code=422, detail={"validation_errors": errors})
@@ -312,242 +278,134 @@ def preview_validation_splits(req: ValidationSplitRequest):
     }
 
 
-@app.post("/api/spectral-indices")
-def get_spectral_layers(req: ExplorationRequest):
-    """
-    Computes diagnostic hydrothermal alteration band ratios from Sentinel-2 VNIR-SWIR
-    with topographic solar illumination correction, vegetation suppression, and mine disturbance mapping.
-    """
-    roi = validate_and_get_ee_geometry(req)
-    if not initialize_gee():
-        raise HTTPException(status_code=503, detail="Earth Engine is not initialized.")
-
-    try:
-        s2_img = get_s2_composite(roi, req.start_date, req.end_date)
-        dem_data = get_copernicus_dem(roi)
-        
-        spectral = compute_spectral_indices(
-            s2_image=s2_img, 
-            mask_vegetation=req.mask_vegetation,
-            dem_dict=dem_data,
-            apply_solar_correction=req.apply_solar_correction
-        )
-
-        hydroxyl_url = get_map_tile_url(spectral["hydroxyl_clay"].clip(roi), get_spectral_vis_params("hydroxyl_clay"))
-        ferric_url = get_map_tile_url(spectral["ferric_iron"].clip(roi), get_spectral_vis_params("ferric_iron"))
-        ferrous_url = get_map_tile_url(spectral["ferrous_iron"].clip(roi), get_spectral_vis_params("ferrous_iron"))
-        gossan_index_url = get_map_tile_url(spectral["gossan_index"].clip(roi), get_spectral_vis_params("gossan_index"))
-        alteration_shells_url = get_map_tile_url(spectral["alteration_shells"].clip(roi), get_spectral_vis_params("alteration_shells"))
-        alteration_composite_url = get_map_tile_url(spectral["alteration_composite"].clip(roi), get_spectral_vis_params("alteration_composite"))
-        disturbance_url = get_map_tile_url(spectral["mine_disturbance"].clip(roi), get_spectral_vis_params("mine_disturbance"))
-
-        return {
-            "status": "success",
-            "layers": {
-                "hydroxyl_clay": hydroxyl_url,
-                "ferric_iron": ferric_url,
-                "ferrous_iron": ferrous_url,
-                "gossan_index": gossan_index_url,
-                "alteration_shells": alteration_shells_url,
-                "alteration_composite": alteration_composite_url,
-                "mine_disturbance": disturbance_url
-            }
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error computing spectral alteration: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/api/structural-layers")
-def get_structural_layers(req: ExplorationRequest):
-    """
-    Computes terrain/SAR edge-density proxies to assist structural interpretation.
-    """
-    roi = validate_and_get_ee_geometry(req)
-    if not initialize_gee():
-        raise HTTPException(status_code=503, detail="Earth Engine is not initialized.")
-
-    try:
-        dem_data = get_copernicus_dem(roi)
-        sar_data = get_sentinel1_sar(roi, req.start_date, req.end_date)
-        struct_data = extract_structural_lineaments(dem_data["dem"], sar_data)
-
-        dem_url = get_map_tile_url(dem_data["dem"].clip(roi), get_structural_vis_params("dem"))
-        hillshade_url = get_map_tile_url(dem_data["hillshade"].clip(roi), get_structural_vis_params("hillshade"))
-        lineament_density_url = get_map_tile_url(struct_data["lineament_density"].clip(roi), get_structural_vis_params("lineament_density"))
-        fault_intersections_url = get_map_tile_url(struct_data["fault_intersections"].clip(roi), get_structural_vis_params("fault_intersections"))
-        lineament_binary_url = get_map_tile_url(struct_data["lineament_binary"].clip(roi), get_structural_vis_params("lineament_binary"))
-
-        return {
-            "status": "success",
-            "layers": {
-                "dem_elevation": dem_url,
-                "hillshade_multi": hillshade_url,
-                "lineament_density": lineament_density_url,
-                "fault_intersections": fault_intersections_url,
-                "lineament_binary": lineament_binary_url
-            }
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error computing structural layers: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+def layer_images(a: Analysis) -> Dict[str, tuple]:
+    ramp = {"min": 0, "max": 1, "palette": HEAT_PALETTE}
+    layers = {
+        "score": (a.score, {"min": max(0.0, a.moderate - 0.35), "max": min(1.0, a.cutoff + 0.12), "palette": HEAT_PALETTE}),
+        "true_color": (a.s2, reflectance_vis("true_color")),
+        "swir_geology": (a.s2, reflectance_vis("swir_geology")),
+        "hillshade": (a.structure["hillshade"], {"min": 60, "max": 255, "palette": ["#000000", "#ffffff"]}),
+        "lineaments": (a.structure["lineaments"].selfMask(), {"palette": ["#00d5ff"]}),
+        "masked_ground": (a.usable.unmask(0).Not().selfMask(), {"palette": ["#7a8594"]}),
+        "mined": (a.masks["mined"].selfMask(), {"palette": ["#ff2d6f"]}),
+    }
+    for key in a.weights:
+        layers[key] = (a.evidence.select(key), ramp)
+    return layers
 
 
 @app.post("/api/prospectivity")
 def generate_prospectivity(req: ExplorationRequest):
-    """
-    Runs the complete Mineral Prospectivity Engine:
-    1. Validates AOI extent within 50,000 ha quota guardrail.
-    2. Ingests multi-sensor data (Sentinel-2, Copernicus DEM, SAR).
-    3. Corrects topographic solar illumination in steep terrain.
-    4. Computes spectral indicators and terrain/SAR structural proxies.
-    5. Fuses layers based on target commodity profile.
-    6. Streams prospectivity heatmap tile URL.
-    7. Vectorizes high-ranking clusters into follow-up polygons with elevations.
-    """
-    # Delineate & validate AOI concession extent first
-    roi = validate_and_get_ee_geometry(req)
-
-    profile = COMMODITY_PROFILES.get(req.commodity)
-    if profile is None:
-        raise HTTPException(status_code=422, detail="Unknown deposit model.")
-    if req.custom_threshold is not None and not 0.40 <= req.custom_threshold <= 0.85:
-        raise HTTPException(status_code=422, detail="Ranking-score threshold must be between 0.40 and 0.85.")
-    if req.custom_weights is not None:
-        allowed = set(profile["weights"])
-        unknown = set(req.custom_weights) - allowed
-        values = list(req.custom_weights.values())
-        if unknown or not values or any(not isinstance(value, (int, float)) or value < 0 for value in values) or sum(values) <= 0:
-            raise HTTPException(
-                status_code=422,
-                detail="Custom weights must be non-negative model evidence keys with a positive total."
-            )
-
-    if not initialize_gee():
-        raise HTTPException(status_code=503, detail="Earth Engine is not initialized.")
-
+    """Score the area, extract follow-up areas and return map layers."""
+    geometry = request_geometry(req)
+    validate_settings(req)
+    key = _key(req, geometry, False)
+    cached = responses.get(key)
+    if cached:
+        return cached
     try:
-        
-        # 1. Fetch imagery
-        s2_img = get_s2_composite(roi, req.start_date, req.end_date)
-        dem_data = get_copernicus_dem(roi)
-        sar_data = get_sentinel1_sar(roi, req.start_date, req.end_date)
-        
-        # 2. Extract evidence with solar illumination correction
-        spectral = compute_spectral_indices(
-            s2_image=s2_img, 
-            mask_vegetation=req.mask_vegetation,
-            dem_dict=dem_data,
-            apply_solar_correction=req.apply_solar_correction
-        )
-        structural = extract_structural_lineaments(dem_data["dem"], sar_data)
-        
-        # 3. Model Prospectivity
-        model_res = compute_prospectivity_model(
-            spectral_dict=spectral,
-            structural_dict=structural,
-            dem_dict=dem_data,
-            roi=roi,
-            commodity_id=req.commodity,
-            custom_weights=req.custom_weights,
-            custom_threshold=req.custom_threshold
-        )
-        
-        # 4. Generate Heatmap Tile URL strictly clipped to ROI
-        heatmap_url = get_map_tile_url(
-            model_res["prospectivity_index"].clip(roi), 
-            get_prospectivity_vis_params()
-        )
-        
-        # 5. Extract and rank follow-up areas with elevation, alteration-shell
-        # and mine-disturbance context.
-        target_results = extract_target_polygons_from_gee(
-            classified_image=model_res["prospectivity_classified"],
-            prospectivity_image=model_res["prospectivity_index"],
-            roi=roi,
-            profile=model_res["profile"],
-            dem_image=dem_data["dem"],
-            alteration_shells=spectral["alteration_shells"],
-            fault_intersections=structural["fault_intersections"],
-            is_disturbed_image=spectral["is_disturbed"],
-            exclude_disturbance=req.exclude_mine_infrastructure,
-            max_targets=12
-        )
-        
-        # 6. Measure each class directly from raster pixel area.  Do not derive
-        # zonation from the small set of exported polygons.
-        total_aoi_m2 = roi.area(maxError=50).getInfo()
-        total_aoi_ha = round(total_aoi_m2 / 10000.0, 1)
-        total_aoi_km2 = round(total_aoi_ha / 100.0, 2)
-        
-        class_areas = ee.Image.pixelArea().addBands(model_res["prospectivity_classified"]).reduceRegion(
-            reducer=ee.Reducer.sum().group(groupField=1, groupName="class"),
-            geometry=roi, scale=20, maxPixels=1e8, bestEffort=True, tileScale=4
-        ).getInfo()
-        measured_m2 = {int(item["class"]): float(item["sum"]) for item in class_areas.get("groups", [])}
-        high_area_ha = measured_m2.get(3, 0.0) / 10000.0
-        med_area_ha = measured_m2.get(2, 0.0) / 10000.0
-        low_area_ha = measured_m2.get(1, 0.0) / 10000.0
-        high_area_km2 = round(high_area_ha / 100.0, 2)
-        high_pct = round((high_area_ha / max(total_aoi_ha, 1.0)) * 100.0, 1)
-        med_pct = round((med_area_ha / max(total_aoi_ha, 1.0)) * 100.0, 1)
-        low_pct = round((low_area_ha / max(total_aoi_ha, 1.0)) * 100.0, 1)
+        a, _ = get_analysis(req)
+        areas = extract_areas(a.score, a.evidence.select(list(a.weights)), a.dem, a.masks["mined"], a.roi,
+                              a.crs, a.cutoff, req.min_area_ha)
+        jobs = {"areas": areas.getInfo}
+        for name, (image, vis) in layer_images(a).items():
+            jobs[f"tile:{name}"] = lambda image=image, vis=vis: get_map_tile_url(image.clip(a.roi), vis)
+        got = parallel(jobs)
+        described = describe_areas(got["areas"], a.weights, a.profile, a.cutoff,
+                                   req.exclude_mine_infrastructure, req.max_targets)
+    except Exception as error:
+        raise as_http_error(error) from error
 
-        area_stats = {
-            "total_aoi_km2": total_aoi_km2,
-            "total_aoi_ha": total_aoi_ha,
-            "high_prospectivity": {
-                "area_km2": high_area_km2,
-                "percentage": high_pct,
-                "label": "High Priority Target Zones"
-            },
-            "medium_prospectivity": {
-                "area_km2": round(med_area_ha / 100.0, 2),
-                "percentage": med_pct,
-                "label": "Prospective Alteration Corridor"
-            },
-            "low_prospectivity": {
-                "area_km2": round(low_area_ha / 100.0, 2),
-                "percentage": low_pct,
-                "label": "Regional / Background Barren"
-            }
-        }
-
-        disturbance_url = get_map_tile_url(spectral["mine_disturbance"].clip(roi), get_spectral_vis_params("mine_disturbance"))
-
-        run_metadata = {
+    warnings = list(a.warnings)
+    if not described["targets"]:
+        warnings.append("No follow-up area met the minimum size. Lower the minimum size or flag more ground.")
+    share = {k: round(100 * v, 1) for k, v in a.coverage.items()}
+    result = {
+        "status": "success",
+        **described,
+        "layers": {k.split(":", 1)[1]: v for k, v in got.items() if k.startswith("tile:")},
+        "coverage": {
+            "area_ha": round(a.area_ha, 1),
+            "scored_pct": share["usable"],
+            "vegetated_pct": share["vegetated"],
+            "water_pct": share["water"],
+            "built_or_crop_pct": share["built_or_crop"],
+            "no_clear_view_pct": round(100 - share["clear"], 1),
+            "mined_pct": share["mined"],
+            "aster_pct": round(100 * a.aster_coverage, 1),
+        },
+        "warnings": warnings,
+        "run": {
             "engine_version": app.version,
-            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-            "commodity_model": req.commodity,
-            "imagery_period": {"start": req.start_date, "end": req.end_date},
-            "processing": {
-                "vegetation_mask": req.mask_vegetation,
-                "topographic_correction": req.apply_solar_correction,
-                "mine_infrastructure_screen": req.exclude_mine_infrastructure,
-                "spectral_resolution_m": 20,
-                "normalization": "AOI 2nd–98th percentile; scores are AOI-relative",
-            },
-            "interpretation_notice": "Ranked follow-up areas require geological validation; they are not probabilities, resources, or drill recommendations.",
-        }
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "model": req.commodity,
+            "model_name": a.profile["name"],
+            "geometry": geometry,
+            "start_date": req.start_date.isoformat(),
+            "end_date": req.end_date.isoformat(),
+            "scene_counts": a.scene_counts,
+            "aster_used": a.aster_used,
+            "weights": {k: round(v, 4) for k, v in a.weights.items()},
+            "percentile_limits": {k: [round(x, 5) for x in v] for k, v in a.bounds.items()},
+            "top_percent": req.top_percent,
+            "score_cutoff": round(100 * a.cutoff, 1),
+            "min_area_ha": req.min_area_ha,
+            "mask_vegetation": req.mask_vegetation,
+            "ndvi_limit": NDVI_LIMIT,
+            "exclude_mines": req.exclude_mine_infrastructure,
+            "grid": {"crs": a.crs, "scale_m": GRID_M},
+            "reference_buffer_m": REFERENCE_BUFFER_M,
+        },
+    }
+    responses.put(key, result)
+    return result
 
-        return {
-            "status": "success",
-            "commodity": model_res["profile"],
-            "heatmap_tile_url": heatmap_url,
-            "mine_disturbance_tile_url": disturbance_url,
-            "targets": target_results["targets"],
-            "excluded_targets": target_results.get("excluded_targets", []),
-            "target_geojson": target_results["geojson"],
-            "area_statistics": area_stats,
-            "run_metadata": run_metadata,
-        }
 
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error executing prospectivity targeting pipeline: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+@app.post("/api/inspect")
+def inspect_point(req: InspectRequest):
+    """Every measured value at one location, for checking a result by hand."""
+    try:
+        a, _ = get_analysis(req)
+        stack = ee.Image.cat([
+            a.score, a.evidence.regexpRename("^", "e_"), a.raw.regexpRename("^", "r_"),
+            a.s2.regexpRename("^", "s_"), a.dem.rename("elevation_m"), a.usable.unmask(0).rename("usable"),
+        ])
+        point = ee.Geometry.Point([req.lon, req.lat])
+        with EE_SLOTS:
+            inside, flat = ee.List([
+                a.roi.contains(point, 10),
+                stack.reduceRegion(ee.Reducer.first(), point, GRID_M, a.crs),
+            ]).getInfo()
+    except Exception as error:
+        raise as_http_error(error) from error
+    if not inside:
+        _reject("That point is outside the analysed area.")
+
+    def part(prefix: str, digits: int, factor: float = 1):
+        return {k[2:]: None if v is None else round(v * factor, digits) for k, v in flat.items() if k.startswith(prefix)}
+
+    score = flat.get("score")
+    return {
+        "lat": req.lat, "lon": req.lon,
+        "scored": bool(flat.get("usable")) and score is not None,
+        "score": None if score is None else round(100 * score, 1),
+        "elevation_m": None if flat.get("elevation_m") is None else round(flat["elevation_m"]),
+        "reflectance": part("s_", 4),
+        "evidence": part("e_", 0, 100),
+        "raw": part("r_", 3),
+    }
+
+
+@app.post("/api/export/geotiff")
+def export_geotiff(req: ExplorationRequest):
+    """Temporary Earth Engine link to the score and evidence as Float32 bands."""
+    try:
+        a, _ = get_analysis(req)
+        image = ee.Image.cat([a.score, a.evidence]).toFloat().clip(a.roi)
+        with EE_SLOTS:
+            url = image.getDownloadURL({
+                "name": f"geominer_{req.commodity}", "region": a.roi, "crs": a.crs, "scale": GRID_M,
+                "format": "GEO_TIFF", "filePerBand": False})
+    except Exception as error:
+        raise as_http_error(error) from error
+    return {"url": url, "bands": ["score", *a.weights], "crs": a.crs, "scale_m": GRID_M}

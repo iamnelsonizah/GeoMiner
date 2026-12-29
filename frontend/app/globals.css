@@ -2,122 +2,60 @@
 @import "leaflet/dist/leaflet.css";
 @import "@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css";
 
-:root {
-  /* GeoMiner Clean Slate Theme (Matches Exact Screenshot) */
-  --bg-main: #0B0F12;
-  --bg-surface: #10161C;
-  --bg-surface-elevated: #151D25;
-  --border-subtle: #1D262F;
-  --border-strong: #2E3C4D;
-  --text-main: #FFFFFF;
-  --text-muted: #9EABB8;
-  --text-dim: #606F7B;
-  --accent-green: #B7E89F;
-  --accent-green-hover: #C8FFB2;
-  --accent-gold: #C8963E;
-
-  /* Workbench compatibility */
-  --navy: #141B26;
-  --panel: #1B2331;
-  --panel-raised: #212B3B;
-  --border: #2E3A4C;
-  --border-strong: #3F4E64;
-  --paper: #E9E4D6;
-  --ink: #B7BFCB;
-  --ink-dim: #7C8798;
-  --gold: #C8963E;
-  --gold-dim: #8A6A32;
-  --rust: #B25A3A;
-  --teal: #4E8C85;
+/* Malachite and native copper on white: the two colours prospectors look for. */
+@theme {
+  --color-ground: #f1f4f2;
+  --color-sheet: #ffffff;
+  --color-ink: #13201c;
+  --color-soft: #4c5b56;
+  --color-line: #d2dad6;
+  --color-malachite: #0b6b53;
+  --color-malachite-deep: #084c3c;
+  --color-malachite-wash: #e0efe9;
+  --color-copper: #a8431f;
+  --color-copper-wash: #fbebe4;
+  --font-sans: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-display: "IBM Plex Sans Condensed", "IBM Plex Sans", "Arial Narrow", Arial, sans-serif;
 }
 
-html, body {
-  min-height: 100%;
-  background-color: #0B0F12;
-  color: #FFFFFF;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 72px; }
+body {
   margin: 0;
-  padding: 0;
-  overflow-x: hidden;
-  -webkit-text-size-adjust: 100%;
+  background: var(--color-sheet);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+button, select, summary, [role="tab"] { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--color-malachite); outline-offset: 2px; }
+input[type="range"], input[type="checkbox"], input[type="radio"] { accent-color: var(--color-malachite); }
 
-.mono {
-  font-family: 'IBM Plex Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-}
-
-/* Hide scrollbar for horizontal chips on mobile */
-.no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-.no-scrollbar {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-/* Leaflet map base styling */
-.leaflet-container {
-  width: 100%;
-  height: 100%;
-  background-color: #0D1218 !important;
-  font-family: inherit !important;
-}
-
-.leaflet-bar {
-  border: 1px solid var(--border) !important;
-  box-shadow: none !important;
-  border-radius: 4px !important;
-  overflow: hidden;
-}
-
-.leaflet-bar a {
-  background-color: var(--panel) !important;
-  color: var(--ink) !important;
-  border-bottom: 1px solid var(--border) !important;
-}
-
-.leaflet-bar a:hover {
-  background-color: var(--panel-raised) !important;
-  color: var(--gold) !important;
-}
-
-.leaflet-pm-toolbar {
-  border: 1px solid var(--border) !important;
-  border-radius: 4px !important;
-}
-
-/* The three-panel workbench on desktop */
-@media (min-width: 1024px) {
-  .geoworkbench-grid {
-    display: grid !important;
-    grid-template-columns: minmax(248px, 280px) minmax(0, 1fr) minmax(248px, 280px) !important;
+@layer components {
+  .btn, .btn-primary, .btn-plain {
+    @apply inline-flex items-center justify-center gap-2 rounded-md px-3.5 min-h-10 text-[14px] font-medium transition-colors;
   }
+  .btn-primary { @apply bg-malachite text-white hover:bg-malachite-deep disabled:bg-[#9db3ab]; }
+  .btn-plain { @apply border border-line bg-sheet text-ink hover:border-soft disabled:text-[#93a09b] disabled:hover:border-line; }
+  .field { @apply w-full rounded-md border border-line bg-sheet px-2.5 min-h-10 text-[14px] text-ink; }
+  .hint { @apply text-[13px] leading-snug text-soft; }
 }
 
-@media (max-width: 1023px) {
-  .geoworkbench-grid {
-    display: flex !important;
-    flex-direction: column !important;
-  }
+/* Map */
+.leaflet-container { width: 100%; height: 100%; background: #cdd5d1; font-family: inherit; }
+.leaflet-control-attribution { font-size: 10px; }
+.area-label {
+  background: var(--color-ink); color: #fff; border: 0; border-radius: 3px; box-shadow: none;
+  padding: 1px 5px; font: 600 11px/1.4 var(--font-sans);
 }
+.area-label::before { display: none; }
+.area-label.is-selected { background: var(--color-copper); }
+.map-inspect .leaflet-container, .map-inspect .leaflet-interactive { cursor: crosshair; }
 
-/* Custom Scrollbar */
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-
-::-webkit-scrollbar-track {
-  background: #0B0F12;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #1D262F;
-  border-radius: 2px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #2E3C4D;
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }

@@ -1,447 +1,247 @@
-import ee
-import math
+"""Weighted-evidence ranking and follow-up area extraction."""
+from __future__ import annotations
+
 import logging
-from typing import Dict, Any, List, Optional
+import random
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import ee
+from shapely.geometry import shape
+
+from structural_service import GRID_M
 
 logger = logging.getLogger("prospectivity_model")
 
+EVIDENCE: Dict[str, Dict[str, str]] = {
+    "sericite": {
+        "name": "Sericite / illite", "group": "alteration", "source": "ASTER", "formula": "(B5 + B7) / B6",
+        "meaning": "Al-OH absorption at 2.20 µm. Typical of phyllic alteration, but also of muscovite schist and clay soils."},
+    "advanced_argillic": {
+        "name": "Alunite / kaolinite", "group": "alteration", "source": "ASTER", "formula": "(B4 + B6) / B5",
+        "meaning": "Absorption at 2.16 µm. Typical of advanced argillic alteration, but also of deep tropical weathering."},
+    "propylitic": {
+        "name": "Chlorite / epidote / carbonate", "group": "alteration", "source": "ASTER", "formula": "(B7 + B9) / B8",
+        "meaning": "Mg-OH and carbonate absorption at 2.33 µm. Typical of propylitic halos, but also of limestone and mafic rock."},
+    "silica": {
+        "name": "Quartz / silica", "group": "alteration", "source": "ASTER thermal", "formula": "B11² / (B10 × B12)",
+        "meaning": "Quartz emissivity feature at 8–9 µm. Responds to silicification and equally to quartz sand or sandstone. 90 m pixels."},
+    "hydroxyl_clay": {
+        "name": "Hydroxyl minerals (undivided)", "group": "alteration", "source": "Sentinel-2", "formula": "B11 / B12",
+        "meaning": "Clay, mica or carbonate may be present. Sentinel-2 cannot tell which. Dry vegetation also raises it."},
+    "ferric_iron": {
+        "name": "Ferric iron oxides", "group": "iron", "source": "Sentinel-2", "formula": "B4 / B2",
+        "meaning": "Hematite, goethite or jarosite staining. Red beds and laterite respond as strongly as leached caps."},
+    "gossan_index": {
+        "name": "Oxidised / gossan response", "group": "iron", "source": "Sentinel-2", "formula": "B11 / B4",
+        "meaning": "High SWIR relative to red, as in goethitic gossan. Many dark oxidised rocks look alike."},
+    "ferrous_iron": {
+        "name": "Ferrous iron silicates", "group": "iron", "source": "Sentinel-2", "formula": "B12 / B8 + B3 / B4",
+        "meaning": "Fe²⁺-bearing silicates such as chlorite, amphibole and pyroxene."},
+    "lineament_density": {
+        "name": "Lineament density", "group": "structure", "source": "Copernicus GLO-30", "formula": "line length per km², 1 km radius",
+        "meaning": "Straight terrain breaks. May follow faults, but also ridges, bedding and roads."},
+    "lineament_intersections": {
+        "name": "Lineament trend mixing", "group": "structure", "source": "Copernicus GLO-30", "formula": "density × (1 − alignment), 1 km radius",
+        "meaning": "High where lineaments of different trend occur together. Not a mapped fault intersection."},
+}
+
+GROUPS = {"alteration": "Alteration", "iron": "Iron oxides", "structure": "Structure"}
+
 COMMODITY_PROFILES: Dict[str, Dict[str, Any]] = {
     "porphyry_cu_au": {
-        "name": "Porphyry Copper-Gold (Cu-Au)",
-        "description": "Exploration screening for potassic-phyllic alteration indicators, terrain/SAR structural proxies, and gossanous surface responses.",
-        "weights": {
-            "hydroxyl_clay": 0.30,
-            "ferric_iron": 0.15,
-            "gossan_index": 0.15,
-            "lineament_density": 0.15,
-            "fault_intersections": 0.15,
-            "slope_suitability": 0.10
-        },
-        "target_threshold": 0.65,
-        "primary_alteration": "Phyllic (Sericite) & Potassic Alteration"
-    },
+        "name": "Porphyry copper", "elements": "Cu-Mo-Au",
+        "description": "Large intrusion-centred systems: sericite and clay alteration with an oxidised, iron-stained cap.",
+        "look_for": "A broad sericite zone with iron oxides, ideally passing outward to chlorite and epidote.",
+        "limits": "Pre-mineral cover, forest and snow hide the signal.",
+        "weights": {"advanced_argillic": 0.30, "sericite": 0.20, "hydroxyl_clay": 0.20, "ferric_iron": 0.15,
+                    "gossan_index": 0.05, "lineament_density": 0.05, "lineament_intersections": 0.05}},
     "epithermal_au": {
-        "name": "Epithermal Gold (Au-Ag)",
-        "description": "Targeting high-sulfidation or low-sulfidation gold systems with argillic clay halos, silica sinter caps, and major fault conduits.",
-        "weights": {
-            "hydroxyl_clay": 0.35,
-            "silica_index": 0.15,
-            "ferric_iron": 0.15,
-            "lineament_density": 0.15,
-            "fault_intersections": 0.20,
-            "slope_suitability": 0.00
-        },
-        "target_threshold": 0.68,
-        "primary_alteration": "Argillic / Advanced Argillic & Silica"
-    },
+        "name": "Epithermal gold", "elements": "Au-Ag",
+        "description": "Shallow volcanic-hosted veins and breccias with alunite–kaolinite alteration and silica.",
+        "look_for": "Alunite–kaolinite around resistant silica, along a structural trend.",
+        "limits": "Low-sulfidation veins are often narrower than one pixel.",
+        "weights": {"advanced_argillic": 0.35, "sericite": 0.10, "silica": 0.15, "hydroxyl_clay": 0.15,
+                    "ferric_iron": 0.15, "lineament_density": 0.05, "lineament_intersections": 0.05}},
     "lithium_pegmatite": {
-        "name": "Lithium (LCT) Pegmatites",
-        "description": "Targeting lithium-cesium-tantalum pegmatites along granitic intrusive contacts, featuring distinctive Al-OH / Li-mica spectral response and structural dilatation zones.",
-        "weights": {
-            "hydroxyl_clay": 0.40,
-            "ferrous_iron": 0.15,
-            "lineament_density": 0.15,
-            "fault_intersections": 0.15,
-            "slope_suitability": 0.15
-        },
-        "target_threshold": 0.62,
-        "primary_alteration": "Lepidolite / Spodumene / Al-OH Mica"
-    },
+        "name": "Lithium pegmatite", "elements": "Li-Cs-Ta",
+        "description": "Evolved granitic dykes, mapped indirectly through mica, quartz and structure.",
+        "look_for": "Mica and quartz responses aligned with lineaments near a granite margin.",
+        "limits": "Spodumene has no diagnostic feature in these bands. Dykes are usually narrower than a pixel. Weakest of the five models.",
+        "weights": {"sericite": 0.40, "silica": 0.25, "hydroxyl_clay": 0.15,
+                    "lineament_density": 0.10, "lineament_intersections": 0.10}},
     "iron_gossan": {
-        "name": "Iron Ore & Gossanous Target",
-        "description": "Direct targeting of banded iron formations (BIF), massive hematite/magnetite outcrops, and weathered sulfide gossans.",
-        "weights": {
-            "ferric_iron": 0.40,
-            "gossan_index": 0.25,
-            "ferrous_iron": 0.15,
-            "lineament_density": 0.10,
-            "fault_intersections": 0.10,
-            "slope_suitability": 0.00
-        },
-        "target_threshold": 0.70,
-        "primary_alteration": "Ferric Oxides (Hematite / Goethite)"
-    },
+        "name": "Iron oxide", "elements": "Fe",
+        "description": "Iron formation, hematite–goethite outcrop and gossan over oxidised sulfides.",
+        "look_for": "Strong, continuous ferric response that follows bedding or structure.",
+        "limits": "Laterite, red soils and ferricrete give the same response. Magnetite is dark and may be missed.",
+        "weights": {"ferric_iron": 0.55, "gossan_index": 0.30, "ferrous_iron": 0.05,
+                    "lineament_density": 0.05, "lineament_intersections": 0.05}},
     "vms_base_metals": {
-        "name": "VMS Base Metals (Cu-Zn-Pb)",
-        "description": "Volcanogenic Massive Sulfide targeting combining footwall chlorite/sericite alteration pipes and syn-volcanic lineament intersections.",
-        "weights": {
-            "hydroxyl_clay": 0.25,
-            "gossan_index": 0.25,
-            "ferric_iron": 0.15,
-            "lineament_density": 0.15,
-            "fault_intersections": 0.20,
-            "slope_suitability": 0.00
-        },
-        "target_threshold": 0.65,
-        "primary_alteration": "Sericite-Chlorite & Supergene Gossan"
-    }
+        "name": "Volcanogenic massive sulfide", "elements": "Cu-Zn-Pb",
+        "description": "Seafloor sulfide lenses with sericite–chlorite footwall alteration and gossan.",
+        "look_for": "Gossan next to sericite and chlorite in volcanic rocks.",
+        "limits": "Lenses are small and commonly buried. Metamorphic mica and chlorite mimic the footwall.",
+        "weights": {"sericite": 0.25, "propylitic": 0.15, "hydroxyl_clay": 0.10, "ferric_iron": 0.25,
+                    "gossan_index": 0.15, "lineament_density": 0.05, "lineament_intersections": 0.05}},
 }
 
-
-LAYER_DEFAULTS = {
-    "hydroxyl_clay": (1.0, 1.8),
-    "ferric_iron": (0.8, 1.6),
-    "ferrous_iron": (1.1, 2.6),
-    "gossan_index": (1.0, 2.2),
-    "silica_index": (0.9, 2.0),
-    "lineament_density": (0.01, 0.20),
-    "fault_intersections": (0.005, 0.10)
-}
-
-def normalize_layer(image: ee.Image, band_name: str, p2: float, p98: float) -> ee.Image:
-    """Clamps and normalizes an EE image band using concrete Python float min/max."""
-    img = image.select(band_name)
-    span = max(0.001, float(p98) - float(p2))
-    return img.subtract(float(p2)).divide(span).clamp(0.0, 1.0)
+ASTER_KEYS = {"sericite", "advanced_argillic", "propylitic", "silica"}
+SUPPORT_LEVEL = 0.60
+HEAT_PALETTE = ["#1b0c41", "#781c6d", "#cf4446", "#fb9b06", "#fcffa4"]
 
 
-def compute_prospectivity_model(
-    spectral_dict: Dict[str, ee.Image],
-    structural_dict: Dict[str, ee.Image],
-    dem_dict: Dict[str, ee.Image],
-    roi: ee.Geometry,
-    commodity_id: str = "porphyry_cu_au",
-    custom_weights: Dict[str, float] = None,
-    custom_threshold: float = None
-) -> Dict[str, Any]:
-    """
-    Fuses spectral, structural, and topographic evidence layers into a continuous
-    Mineral Prospectivity Index (0.0 - 1.0) using Multi-Criteria Weighted Linear Combination.
-    Uses terrain/SAR structural *proxies* as supporting evidence. These are not
-    mapped faults and must be verified against geological mapping or geophysics.
-    """
-    profile = COMMODITY_PROFILES.get(commodity_id, COMMODITY_PROFILES["porphyry_cu_au"])
-    weights = custom_weights or profile["weights"]
+def resolve_weights(weights: Dict[str, float], aster_available: bool) -> Dict[str, float]:
+    """Drop unavailable layers and keep each evidence group's total weight."""
+    active = {k: float(v) for k, v in weights.items() if v > 0 and (aster_available or k not in ASTER_KEYS)}
+    lost = sum(v for k, v in weights.items() if v > 0 and k not in active)
+    if lost and not any(EVIDENCE[k]["group"] == "alteration" for k in active):
+        active["hydroxyl_clay"] = lost
+    elif lost:
+        peers = {k: v for k, v in active.items() if EVIDENCE[k]["group"] == "alteration"}
+        total_peers = sum(peers.values())
+        for k, v in peers.items():
+            active[k] = v + lost * v / total_peers
+    total = sum(active.values())
+    if total <= 0:
+        raise ValueError("At least one evidence weight must be above zero.")
+    return {k: v / total for k, v in active.items()}
 
-    # 1. Batch sample 2nd and 98th percentiles across all evidence layers in ONE Earth Engine call
-    combined_evidence = ee.Image.cat([
-        spectral_dict["hydroxyl_clay"].rename('hydroxyl_clay'),
-        spectral_dict["ferric_iron"].rename('ferric_iron'),
-        spectral_dict["ferrous_iron"].rename('ferrous_iron'),
-        spectral_dict["gossan_index"].rename('gossan_index'),
-        spectral_dict["silica_index"].rename('silica_index'),
-        structural_dict["lineament_density"].rename('lineament_density'),
-        structural_dict["fault_intersections"].rename('fault_intersections')
-    ])
 
-    stats = {}
-    try:
-        stats = combined_evidence.reduceRegion(
-            reducer=ee.Reducer.percentile([2, 98]),
-            geometry=roi,
-            scale=100,
-            maxPixels=1e7,
-            bestEffort=True
-        ).getInfo() or {}
-    except Exception as e:
-        logger.warning(f"Batch percentile extraction note: {e}")
+def score_from_evidence(evidence: Dict[str, float], weights: Dict[str, float]) -> float:
+    total = sum(weights.values())
+    return sum(evidence[k] * w for k, w in weights.items()) / total
 
-    # Extract valid numbers or use domain defaults
-    def get_bounds(bname: str):
-        def_min, def_max = LAYER_DEFAULTS.get(bname, (0.0, 1.0))
-        p2_val = stats.get(f"{bname}_p2")
-        p98_val = stats.get(f"{bname}_p98")
-        if p2_val is not None and p98_val is not None:
-            try:
-                p2_f = float(p2_val)
-                p98_f = float(p98_val)
-                if (p98_f - p2_f) > 0.001:
-                    return p2_f, p98_f
-            except (TypeError, ValueError):
-                pass
-        return def_min, def_max
 
-    norm_clay = normalize_layer(spectral_dict["hydroxyl_clay"], 'hydroxyl_clay', *get_bounds('hydroxyl_clay'))
-    norm_ferric = normalize_layer(spectral_dict["ferric_iron"], 'ferric_iron', *get_bounds('ferric_iron'))
-    norm_ferrous = normalize_layer(spectral_dict["ferrous_iron"], 'ferrous_iron', *get_bounds('ferrous_iron'))
-    norm_gossan = normalize_layer(spectral_dict["gossan_index"], 'gossan_index', *get_bounds('gossan_index'))
-    norm_silica = normalize_layer(spectral_dict["silica_index"], 'silica_index', *get_bounds('silica_index'))
-    norm_struct = normalize_layer(structural_dict["lineament_density"], 'lineament_density', *get_bounds('lineament_density'))
-    norm_intersections = normalize_layer(structural_dict["fault_intersections"], 'fault_intersections', *get_bounds('fault_intersections'))
-    
-    # Slope suitability (moderate slopes 5-35 deg expose outcrop without severe talus/shadow)
-    slope = dem_dict["slope"]
-    norm_slope = slope.expression(
-        'b("slope") >= 5 && b("slope") <= 35 ? 1.0 : (b("slope") < 5 ? 0.4 : 0.6)'
-    ).rename('slope_suitability')
-
-    layer_map = {
-        "hydroxyl_clay": norm_clay,
-        "ferric_iron": norm_ferric,
-        "ferrous_iron": norm_ferrous,
-        "gossan_index": norm_gossan,
-        "silica_index": norm_silica,
-        "lineament_density": norm_struct,
-        "fault_intersections": norm_intersections,
-        "slope_suitability": norm_slope
-    }
-
-    # 2. Weighted Evidence Fusion
-    base_mask = spectral_dict["hydroxyl_clay"].mask()
-    prospectivity = ee.Image(0.0)
-    total_weight = 0.0
-
-    for key, weight in weights.items():
-        if key in layer_map and weight > 0:
-            prospectivity = prospectivity.add(layer_map[key].multiply(weight))
-            total_weight += weight
-
-    if total_weight > 0:
-        prospectivity = prospectivity.divide(total_weight).rename('prospectivity_index')
-    else:
-        prospectivity = norm_clay.rename('prospectivity_index')
-
-    # Apply strict footprint mask so constant 0.0 never leaks outside AOI
-    prospectivity = prospectivity.updateMask(base_mask)
-
-    # 3. Classify into High / Medium / Low zones
-    high_threshold = custom_threshold if custom_threshold is not None else profile.get("target_threshold", 0.60)
-    med_threshold = max(0.30, high_threshold - 0.20)
-
-    logger.info(f"Prospectivity thresholds: High >= {high_threshold}, Med >= {med_threshold}")
-
-    classified = (
-        ee.Image(1)
-        .where(prospectivity.gte(med_threshold), 2)
-        .where(prospectivity.gte(high_threshold), 3)
-        .updateMask(base_mask)
-        .toInt()
-        .rename('prospectivity_class')
+def weight_sensitivity(evidence: Dict[str, float], weights: Dict[str, float], cutoff: float,
+                       spread: float = 0.30, runs: int = 400) -> Dict[str, float]:
+    """Re-score with every weight varied independently by up to +/- spread."""
+    rng = random.Random(42)
+    scores = sorted(
+        score_from_evidence(evidence, {k: w * rng.uniform(1 - spread, 1 + spread) for k, w in weights.items()})
+        for _ in range(runs)
     )
-
     return {
-        "prospectivity_index": prospectivity,
-        "prospectivity_classified": classified,
-        "profile": profile,
-        "high_threshold": high_threshold,
-        "med_threshold": med_threshold
+        "score_low": round(100 * scores[int(0.05 * runs)], 1),
+        "score_high": round(100 * scores[int(0.95 * runs) - 1], 1),
+        "stability_pct": round(100 * sum(s >= cutoff for s in scores) / runs),
     }
 
 
-def get_prospectivity_vis_params() -> Dict[str, Any]:
+def group_support(evidence: Dict[str, float], weights: Dict[str, float]) -> Dict[str, float]:
+    out: Dict[str, float] = {}
+    for group in GROUPS:
+        keys = [k for k in weights if EVIDENCE[k]["group"] == group]
+        total = sum(weights[k] for k in keys)
+        if total > 0:
+            out[group] = sum(evidence[k] * weights[k] for k in keys) / total
+    return out
+
+
+def tier_for(support: Dict[str, float], weights: Dict[str, float], stability_pct: float) -> Tuple[int, List[str]]:
+    """Tier reflects agreement between evidence groups, not rank position.
+
+    1: the model's leading group and a second group both respond, and the area
+       survives most changes to the weights. 2: the leading group responds.
+    3: carried by secondary evidence.
     """
-    Standard sequential exploration prospectivity colormap:
-    Deep Violet (#241E3D) -> Slate Blue (#2C4159) -> Teal (#3D7A6E) -> Bronze (#B9A23E) -> Gold (#C8963E)
-    """
-    return {
-        "min": 0.0,
-        "max": 1.0,
-        "palette": ['#241E3D', '#2C4159', '#3D7A6E', '#B9A23E', '#C8963E']
-    }
+    agreeing = [g for g, v in support.items() if v >= SUPPORT_LEVEL]
+    lead = max(support, key=lambda g: sum(w for k, w in weights.items() if EVIDENCE[k]["group"] == g))
+    if lead not in agreeing:
+        return 3, agreeing
+    return (1 if len(agreeing) >= 2 and stability_pct >= 80 else 2), agreeing
 
 
-def extract_target_polygons_from_gee(
-    classified_image: ee.Image,
-    prospectivity_image: ee.Image,
-    roi: ee.Geometry,
-    profile: Dict[str, Any],
-    dem_image: Optional[ee.Image] = None,
-    alteration_shells: Optional[ee.Image] = None,
-    fault_intersections: Optional[ee.Image] = None,
-    is_disturbed_image: Optional[ee.Image] = None,
-    exclude_disturbance: bool = True,
-    disturbance_overlap_threshold_pct: float = 15.0,
-    max_targets: int = 15,
-    min_area_ha: float = 1.0
-) -> Dict[str, Any]:
-    """
-    Vectorizes high-ranking pixel clusters into follow-up areas.
-    Screens out active open pit benches, tailings ponds, and infrastructure into an excluded audit list.
-    Enriches with 3D elevation (Z), alteration shells, and field verification metadata.
-    """
-    # Isolate High Prospectivity (Class 3)
-    high_mask = classified_image.eq(3)
-    high_zones = classified_image.updateMask(high_mask).toInt()
+def normalise(stack: ee.Image, bounds: Dict[str, Tuple[float, float]]) -> ee.Image:
+    bands = []
+    for key, (low, high) in bounds.items():
+        bands.append(stack.select(key).subtract(low).divide(high - low).clamp(0, 1).rename(key))
+    return ee.Image.cat(bands)
 
-    try:
-        # Vectorize pixel clusters into polygons
-        vectors = high_zones.reduceToVectors(
-            geometry=roi,
-            scale=20,  # Sentinel-2 SWIR native resolution; do not imply finer detail
-            geometryType='polygon',
-            eightConnected=True,
-            labelProperty='target_class',
-            maxPixels=1e8
-        )
 
-        # Compute mean prospectivity and centroid attributes per vector polygon
-        def compute_polygon_metrics(feature):
-            geom = feature.geometry()
-            area_m2 = geom.area(maxError=10)
-            area_ha = area_m2.divide(10000)
-            
-            # Mean prospectivity score across the target polygon
-            mean_score = prospectivity_image.reduceRegion(
-                reducer=ee.Reducer.mean(),
-                geometry=geom,
-                scale=30,
-                maxPixels=1e6
-            ).get('prospectivity_index')
-            
-            centroid = geom.centroid(maxError=10).coordinates()
-            centroid_pt = ee.Geometry.Point(centroid)
+def bounds_from_stats(stats: Dict[str, Any], keys: Sequence[str]) -> Dict[str, Tuple[float, float]]:
+    """2nd-98th percentile limits. Missing statistics are an error, never a default."""
+    out = {}
+    for key in keys:
+        low, high = stats.get(f"{key}_p2"), stats.get(f"{key}_p98")
+        if low is None or high is None:
+            raise ValueError(f"No usable data for '{EVIDENCE[key]['name']}' in this area.")
+        # A flat layer carries no information; widen so it scores 0 rather than noise.
+        out[key] = (float(low), max(float(high), float(low) + 1e-3))
+    return out
 
-            # Elevation Z from DEM at target centroid
-            elev_val = 1500.0
-            if dem_image is not None:
-                elev_res = dem_image.reduceRegion(
-                    reducer=ee.Reducer.first(),
-                    geometry=centroid_pt,
-                    scale=30,
-                    maxPixels=1e4
-                ).get('DEM')
-                elev_val = ee.Algorithms.If(elev_res, elev_res, 1500.0)
 
-            # Dominant Alteration Shell at centroid
-            shell_code = 1
-            if alteration_shells is not None:
-                shell_res = alteration_shells.reduceRegion(
-                    reducer=ee.Reducer.first(),
-                    geometry=centroid_pt,
-                    scale=30,
-                    maxPixels=1e4
-                ).get('alteration_shells')
-                shell_code = ee.Algorithms.If(shell_res, shell_res, 1)
+def smooth(evidence: ee.Image) -> ee.Image:
+    """Remove single-pixel speckle. Done before fusion so that an area's score
+    is exactly the weighted sum of the evidence reported for it."""
+    return evidence.focalMean(45, "circle", "meters").rename(evidence.bandNames()).updateMask(evidence.mask())
 
-            # Structural intersection intensity at centroid
-            struct_int = 0.0
-            if fault_intersections is not None:
-                int_res = fault_intersections.reduceRegion(
-                    reducer=ee.Reducer.first(),
-                    geometry=centroid_pt,
-                    scale=30,
-                    maxPixels=1e4
-                ).get('fault_intersections')
-                struct_int = ee.Algorithms.If(int_res, int_res, 0.0)
 
-            # Mine-disturbance overlap is evaluated across the full candidate
-            # footprint. A centroid-only test can miss a polygon that crosses
-            # a pit, tailings facility or haul road.
-            disturbance_overlap_pct = ee.Number(0)
-            if is_disturbed_image is not None:
-                disturbed_area_m2 = (
-                    is_disturbed_image.selfMask()
-                    .multiply(ee.Image.pixelArea())
-                    .reduceRegion(
-                        reducer=ee.Reducer.sum(),
-                        geometry=geom,
-                        scale=20,
-                        maxPixels=1e7,
-                        bestEffort=True,
-                        tileScale=4
-                    )
-                    .get('mine_disturbance_binary')
-                )
-                disturbance_overlap_pct = ee.Number(ee.Algorithms.If(
-                    disturbed_area_m2,
-                    ee.Number(disturbed_area_m2).divide(area_m2).multiply(100),
-                    0
-                ))
+def fuse(evidence: ee.Image, weights: Dict[str, float]) -> ee.Image:
+    score = ee.Image(0)
+    for key, weight in weights.items():
+        score = score.add(evidence.select(key).multiply(weight))
+    return score.rename("score")
 
-            return feature.set({
-                'area_ha': area_ha,
-                'confidence_pct': ee.Number(ee.Algorithms.If(mean_score, ee.Number(mean_score).multiply(100).round(), 70)),
-                'centroid_lng': centroid.get(0),
-                'centroid_lat': centroid.get(1),
-                'elevation_m': elev_val,
-                'alteration_shell_code': shell_code,
-                'structural_intensity': struct_int,
-                'disturbance_overlap_pct': disturbance_overlap_pct.multiply(10).round().divide(10),
-                'is_disturbed': disturbance_overlap_pct.gte(disturbance_overlap_threshold_pct)
-            })
 
-        # Pre-filter by area so only significant anomaly footprints are enriched
-        def add_area(feat):
-            return feat.set({'area_ha': feat.geometry().area(maxError=10).divide(10000)})
+def extract_areas(score: ee.Image, evidence: ee.Image, dem: ee.Image, mined: ee.Image, roi: ee.Geometry,
+                  crs: str, cutoff: float, min_area_ha: float) -> ee.FeatureCollection:
+    zones = score.gte(cutoff).selfMask().toInt().rename("zone")
+    polygons = zones.reduceToVectors(
+        geometry=roi, crs=crs, scale=GRID_M, geometryType="polygon", eightConnected=False,
+        labelProperty="zone", maxPixels=1e8, tileScale=2)
+    sized = polygons.map(lambda f: f.set("area_ha", f.geometry().area(10).divide(1e4)))
+    kept = sized.filter(ee.Filter.gte("area_ha", min_area_ha)).limit(300, "area_ha", False)
+    metrics = ee.Image.cat([score, evidence, dem.rename("elevation_m"), mined.rename("mined_fraction")])
+    return metrics.reduceRegions(collection=kept, reducer=ee.Reducer.mean(), crs=crs, scale=GRID_M, tileScale=2)
 
-        with_area = vectors.map(add_area)
-        filtered = with_area.filter(ee.Filter.gte('area_ha', min_area_ha))
-        enriched = filtered.map(compute_polygon_metrics)
-        sorted_targets = enriched.sort('confidence_pct', False).limit(max_targets * 2)
-        geojson_data = sorted_targets.getInfo()
-    except Exception as e:
-        logger.warning(f"Polygon extraction note: {e}")
-        geojson_data = {"type": "FeatureCollection", "features": []}
-    
-    # Alteration shell mapping (Lowell & Guilbert model)
-    shell_names = {
-        1: "Phyllic-Potassic Alteration Complex",
-        2: "Propylitic Halo (Chlorite-Epidote)",
-        3: "Argillic Halo (Kaolinite-Smectite)",
-        4: "Phyllic Core (Quartz-Sericite-Pyrite)",
-        5: "Silica Cap / Epithermal Sinter"
-    }
 
-    # Enrich GeoJSON and separate candidate follow-up areas from mine disturbance.
-    features = geojson_data.get('features', [])
-    clean_targets = []
-    excluded_targets = []
-    clean_features = []
-    
-    for feat in features:
-        props = feat.get('properties', {})
-        conf = float(props.get('confidence_pct', 75.0))
-        area_ha = round(float(props.get('area_ha', 5.0)), 2)
-        area_km2 = round(area_ha / 100.0, 3)
-        elev_m = round(float(props.get('elevation_m', 2200.0)), 1)
-        disturbance_overlap_pct = round(float(props.get('disturbance_overlap_pct', 0.0)), 1)
-        is_disturbed = bool(int(props.get('is_disturbed', 0)))
-        
-        raw_shell = int(props.get('alteration_shell_code', 1))
-        alteration_shell = shell_names.get(raw_shell, profile.get("primary_alteration", "Hydrothermal Alteration"))
-        
-        struct_val = float(props.get('structural_intensity', 0.0))
-        if struct_val >= 0.05:
-            structural_setting = "Terrain-edge directional crossing (structural proxy)"
-        elif struct_val >= 0.02:
-            structural_setting = "Terrain-edge concentration (structural proxy)"
-        else:
-            structural_setting = "Low terrain-edge support (structural proxy)"
+def describe_areas(collection: Dict[str, Any], weights: Dict[str, float], profile: Dict[str, Any], cutoff: float,
+                   exclude_mined: bool, max_targets: int, mined_limit: float = 0.20) -> Dict[str, Any]:
+    """Turn raw polygons into ranked areas. Incomplete polygons are dropped."""
+    rows = []
+    for feature in collection.get("features", []):
+        p = feature["properties"]
+        evidence = {k: p.get(k) for k in weights}
+        if p.get("score") is None or any(v is None for v in evidence.values()):
+            continue
+        rows.append((float(p["score"]), feature, evidence))
+    rows.sort(key=lambda r: (-r[0], -r[1]["properties"]["area_ha"]))
 
-        target_item = {
-            "confidence_score": conf,
-            "area_ha": area_ha,
-            "area_km2": area_km2,
-            "elevation_m": elev_m,
-            "alteration_shell": alteration_shell,
-            "structural_setting": structural_setting,
-            "commodity": profile.get("name", "Mineral Target"),
-            "primary_alteration": profile.get("primary_alteration", "Hydrothermal Alteration"),
-            "centroid": [round(float(props.get('centroid_lat', 0.0)), 5), round(float(props.get('centroid_lng', 0.0)), 5)],
-            "recommended_action": "Field mapping, sampling and structural verification" if conf >= 75 else ("Reconnaissance mapping and geochemistry" if conf >= 70 else "Review against geology and acquisition quality"),
-            "verification_status": "Remote-Sensing Only",
-            "deposit_model_audit": profile.get("name", "Porphyry Cu-Mo-Au"),
-            "resolution_uncertainty_ha": 0.04,
-            "is_sub_hectare": area_ha < 1.0,
-            "disturbance_overlap_pct": disturbance_overlap_pct,
+    ranked, excluded, features = [], [], []
+    for score, feature, evidence in rows:
+        p = feature["properties"]
+        mined = float(p.get("mined_fraction") or 0)
+        is_mined = exclude_mined and mined >= mined_limit
+        if not is_mined and len(ranked) >= max_targets:
+            continue
+        if is_mined and len(excluded) >= max_targets:
+            continue
+        support = group_support(evidence, weights)
+        sensitivity = weight_sensitivity(evidence, weights, cutoff)
+        tier, agreeing = tier_for(support, weights, sensitivity["stability_pct"])
+        # Unlike a centroid, this always falls inside the polygon.
+        point = shape(feature["geometry"]).representative_point()
+        elevation = p.get("elevation_m")
+        item = {
+            "target_id": f"EXC-{len(excluded) + 1:02d}" if is_mined else f"A{len(ranked) + 1:02d}",
+            "rank": None if is_mined else len(ranked) + 1,
+            "tier": tier,
+            "score": round(100 * score, 1),
+            "area_ha": round(float(p["area_ha"]), 1),
+            "elevation_m": None if elevation is None else round(float(elevation)),
+            "point": [round(point.y, 5), round(point.x, 5)],
+            "evidence": {k: round(100 * v) for k, v in evidence.items()},
+            "contributions": {k: round(100 * evidence[k] * w, 1) for k, w in weights.items()},
+            "group_support": {k: round(100 * v) for k, v in support.items()},
+            "agreeing_groups": agreeing,
+            "mined_overlap_pct": round(100 * mined),
+            "model": profile["name"],
+            **sensitivity,
         }
-
-        if is_disturbed and exclude_disturbance:
-            target_item["target_id"] = f"EXC-{len(excluded_targets)+1:02d}"
-            target_item["priority"] = "Excluded"
-            target_item["exclusion_reason"] = (
-                f"Mine-disturbance overlap {disturbance_overlap_pct:.1f}% "
-                f"(screening threshold: {disturbance_overlap_threshold_pct:.0f}%)"
-            )
-            excluded_targets.append(target_item)
+        if is_mined:
+            excluded.append(item)
         else:
-            rank = len(clean_targets) + 1
-            if rank <= max_targets:
-                target_item["target_id"] = f"TGT-{rank:02d}"
-                target_item["rank"] = rank
-                target_item["priority"] = f"Tier {1 if rank <= 3 else (2 if rank <= 8 else 3)}"
-                clean_targets.append(target_item)
-                feat['properties'] = target_item
-                clean_features.append(feat)
-
-    # Return clean GeoJSON for follow-up areas. Scores are rankings, not probabilities.
-    clean_geojson = {
-        "type": "FeatureCollection",
-        "features": clean_features
-    }
-
-    return {
-        "geojson": clean_geojson,
-        "targets": clean_targets,
-        "excluded_targets": excluded_targets
-    }
+            ranked.append(item)
+            features.append({"type": "Feature", "id": item["target_id"], "geometry": feature["geometry"], "properties": item})
+    return {"targets": ranked, "excluded_targets": excluded,
+            "geojson": {"type": "FeatureCollection", "features": features}}

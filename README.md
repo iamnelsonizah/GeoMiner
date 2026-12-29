@@ -1,94 +1,49 @@
-# GeoMiner: Cloud-Based Mineral Exploration Targeting & Remote Sensing Platform
+# GeoMiner
 
-GeoMiner is a full-stack, cloud-based mineral exploration targeting and remote-sensing prospectivity platform. Powered by Google Earth Engine, it integrates multi-spectral satellite imagery (Sentinel-2 L2A) and digital elevation models (SRTM 30m) with genetic mineral deposit models to rank prospective exploration ground for follow-up field investigation.
+GeoMiner ranks ground for mineral exploration follow-up using free satellite data. Outline an area, choose a deposit model, and it returns ranked areas with the evidence behind each one.
 
----
+It is a screening tool. Scores compare ground within one area. They are not probabilities, resource estimates or drill recommendations.
 
-## 🌟 Key Features
+## What it uses
 
-### 1. Multi-Sensor Data Ingestion
-- **Sentinel-2 (Harmonized Level-2A)**: VNIR & SWIR bands (B2, B3, B4, B8, B11, B12) for diagnostic mineral spectral signatures.
-- **Copernicus 30m Global DEM (GLO-30)**: High-resolution elevation, slope, aspect, and multidirectional shaded relief.
-- **Sentinel-1 SAR (C-Band GRD)**: VV/VH polarized backscatter as a surface-roughness input. It cannot image subsurface structures.
+| Data | Used for |
+|---|---|
+| Sentinel-2 with Cloud Score+ | Iron oxides, undivided hydroxyl minerals, imagery |
+| ASTER, 2000 to 2008 | Alunite/kaolinite, sericite/illite, chlorite/carbonate, quartz |
+| Copernicus GLO-30 elevation | Shaded relief and lineaments |
+| ESA WorldCover | Masking water, buildings and cropland |
+| Mining polygons (Maus et al. 2022) | Setting aside ground that is already mined |
 
-### 2. Spectral Alteration Engine
-- **Hydroxyl / Clay Alteration (Al-OH)**: SWIR1/SWIR2 ($B_{11}/B_{12}$) ratio for sericite, illite, kaolinite, and alunite.
-- **Ferric Iron / Gossan ($\text{Fe}^{3+}$)**: Red/Green ($B_4/B_3$) and SWIR1/NIR for hematite, goethite, and jarosite.
-- **Ferrous Iron ($\text{Fe}^{2+}$)**: $(B_{11}/B_8) + (B_3/B_4)$ for carbonates and chlorite.
-- **Gossan Diagnostic Ratio**: $B_{11}/B_4$ for weathered sulfide caps.
-- **Automated Vegetation Masking**: NDVI filtering to suppress dense vegetation interference over bare rock outcrops.
+Deposit models: porphyry copper, epithermal gold, lithium pegmatite, iron oxide, volcanogenic massive sulfide.
 
-### 3. Structural Geophysics Engine
-- **Multidirectional Hillshade Fusion**: Blends $0^\circ, 45^\circ, 90^\circ, 135^\circ$ azimuths to reveal regional structural fabrics.
-- **Edge & Lineament Filtering**: Sobel and gradient magnitude filters to detect fault scarps and shear zones.
-- **Lineament Density & Intersection Mapping**: Circular kernel density estimation identifying structural dilatation corridors.
+## How well it works
 
-### 4. Multi-Criteria Prospectivity & Vector Target Generation
-- **Deposit Targeting Presets**:
-  1. *Porphyry Copper-Gold (Cu-Au)*
-  2. *Epithermal Gold (Au-Ag)*
-  3. *Lithium (LCT) Pegmatites*
-  4. *Iron Ore & Gossanous Target*
-  5. *VMS / Base Metals (Cu-Pb-Zn)*
-- **Ranked Follow-up Areas**: Generates vector polygons with priority ranking (Tier 1, Tier 2, Tier 3), surface footprint (ha / km²), centroid coordinates, and a relative 0–100 ranking score. The score is not a probability of mineralisation or a drill recommendation.
-- **One-Click GIS Export**: Direct export to **GeoJSON** and **CSV** for QGIS, ArcGIS, and Leapfrog Geo.
+`backend/benchmark_results.json` records how known deposits rank against the ground around them, where 50 is chance. Seven held-out deposits is a small sample, and the lithium, iron and massive sulfide models have not been tested. The Methods page explains the test and its misses.
 
----
+## Run it locally
 
-## 🛠️ Architecture
-
-```
-GeoMiner/
-├── backend/
-│   ├── main.py                  # FastAPI server & REST API routes
-│   ├── gee_service.py           # Earth Engine authentication & multi-sensor layer streaming
-│   ├── spectral_indices.py      # Hydrothermal alteration & mineral spectral ratios
-│   ├── structural_service.py    # Copernicus DEM hillshade & SAR lineament density
-│   ├── prospectivity_model.py   # Multi-Criteria Decision & target ranking engine
-│   ├── test_backend.py          # Unit tests
-│   ├── requirements.txt         # Python dependencies
-│   ├── .env.example             # Configuration template
-│   └── railway.json             # Deployment configuration
-│
-└── frontend/
-    ├── app/
-    │   ├── page.tsx             # Interactive exploration workbench UI
-    │   ├── layout.tsx           # Shell layout
-    │   └── globals.css          # Styling & glowing target animations
-    ├── components/
-    │   ├── MapComponent.tsx     # Dynamic Leaflet map with Geoman AOI tools
-    │   ├── CommoditySelector.tsx# Exploration deposit preset selector
-    │   ├── ProspectivityDashboard.tsx # Target rankings & area distribution charts
-    │   ├── LayerControlPanel.tsx# Layer switcher & opacity controls
-    │   └── TargetDetailModal.tsx# Drill target inspection modal
-    ├── package.json
-    └── tsconfig.json
-```
-
----
-
-## 🚀 Quick Start Guide
-
-### 1. Backend Setup
+Backend, from `backend/`:
 
 ```bash
-cd backend
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt
+```
 
-# Start FastAPI backend
+```bash
 uvicorn main:app --reload --port 8000
 ```
 
-> **Note**: For Google Earth Engine access, place your `credentials.json` in `backend/` or set `GEE_PROJECT` and `GEE_SERVICE_ACCOUNT` in your `.env`.
+It needs Earth Engine access: put `credentials.json` in `backend/`, or set `GEE_PROJECT` and `GEE_SERVICE_ACCOUNT` in `.env`.
 
-### 2. Frontend Setup
+Frontend, from `frontend/`:
 
 ```bash
-cd frontend
-npm install
-npm run dev
+npm install && NEXT_PUBLIC_BACKEND_URL=http://localhost:8000 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser to launch the GeoMiner workbench!
+Then open http://localhost:3000.
+
+## Deploying
+
+Version 2 changed the API. Deploy the backend and frontend together: the new frontend will not run against a version 1 backend.
+
+Earth Engine's free tier is for noncommercial use. Company use needs a commercial Earth Engine registration.

@@ -31,7 +31,13 @@ export interface FollowUpArea {
   point: [number, number];
   evidence: Record<string, number>;
   contributions: Record<string, number>;
-  group_support: Partial<Record<GroupKey, number>>;
+  /** False when the area is no stronger than ordinary dry ground elsewhere. */
+  stands_out: boolean;
+  /** Unusual readings, but under the footprint needed to trust them. */
+  too_small: boolean;
+  /** Share of ordinary ground this area beats, 0 to 100. Null when it cannot be compared. */
+  ordinary_index: number | null;
+  ordinary_ranks: Record<string, number>;
   agreeing_groups: GroupKey[];
   mined_overlap_pct: number;
   model: string;
@@ -84,6 +90,7 @@ export interface AnalysisResult {
   layers: Record<string, string>;
   coverage: Coverage;
   warnings: string[];
+  ordinary_check: { stands_out: number; checkable: boolean; min_footprint_ha: number; limit: number; reference_places: number; test_places: number; false_alarms: number; experimental: boolean };
   run: RunInfo;
 }
 

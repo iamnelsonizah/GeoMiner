@@ -66,10 +66,11 @@ export default function SetupPanel({ settings: s, onChange, areaHa, tool, onTool
               <label key={key} className={`flex cursor-pointer items-start gap-3 rounded-md px-2 py-2 ${on ? 'bg-malachite-wash' : 'hover:bg-ground'}`}>
                 <input type="radio" name="model" className="mt-[5px]" checked={on} onChange={() => onChange({ model: key, weights: null })} />
                 <span className="min-w-0 flex-1">
-                  <span className="flex justify-between gap-2 text-[15px]"><span className="font-medium">{m.name}</span><span className="text-soft text-[13px] pt-0.5">{m.elements}</span></span>
+                  <span className="flex justify-between gap-2 text-[15px]"><span className="font-medium">{m.name}{m.experimental && <span className="block text-[13px] font-normal text-copper">Experimental</span>}</span><span className="text-soft text-[13px] pt-0.5">{m.elements}</span></span>
                   {on && (
                     <span className="hint mt-1 block space-y-1.5">
                       <span className="block">{m.description}</span>
+                      {m.experimental && <span className="block text-copper">Never tested on known deposits. Use it to explore, not to decide.</span>}
                       {explain && <><span className="block"><b className="font-semibold text-ink">Look for:</b> {m.look_for}</span>
                         <span className="block"><b className="font-semibold text-ink">Watch out:</b> {m.limits}</span></>}
                     </span>
@@ -86,7 +87,7 @@ export default function SetupPanel({ settings: s, onChange, areaHa, tool, onTool
         <div>
           <label htmlFor="top" className="flex justify-between text-[14px] font-medium">Ground to flag <span className="tabular-nums">top {s.topPercent}%</span></label>
           <input id="top" type="range" min={1} max={20} step={1} value={s.topPercent} className="mt-2 w-full" onChange={(e) => onChange({ topPercent: +e.target.value })} />
-          <p className="hint">This share is always flagged, even on barren ground.</p>
+          <p className="hint">The strongest share of your area. Each part is then checked against ordinary ground elsewhere.</p>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <label className="text-[14px] font-medium">Imagery from

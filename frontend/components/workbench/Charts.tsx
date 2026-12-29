@@ -5,8 +5,8 @@ import { EVIDENCE, GROUPS } from '@/lib/models';
 import type { FollowUpArea, GroupKey, PointReading } from '@/lib/types';
 
 /** One bar per layer: length is how strong, the figure beside it is what it adds. */
-export function EvidenceBars({ values, contributions, weights, explain }: {
-  values: Record<string, number | null>; contributions?: Record<string, number>; weights: Record<string, number>; explain: boolean;
+export function EvidenceBars({ values, contributions, ordinary, weights, explain }: {
+  values: Record<string, number | null>; contributions?: Record<string, number>; ordinary?: Record<string, number>; weights: Record<string, number>; explain: boolean;
 }) {
   const groups = (Object.keys(GROUPS) as GroupKey[])
     .map((g) => ({ g, keys: Object.keys(weights).filter((k) => EVIDENCE[k].group === g).sort((a, b) => weights[b] - weights[a]) }))
@@ -31,6 +31,7 @@ export function EvidenceBars({ values, contributions, weights, explain }: {
                   <div className="mt-1 h-1.5 rounded-r-[4px] bg-ground" aria-hidden="true">
                     <div className="h-full rounded-r-[4px] bg-malachite" style={{ width: `${v ?? 0}%` }} />
                   </div>
+                  {ordinary?.[k] !== undefined && <p className="mt-1 text-[13px] leading-snug">Stronger than {ordinary[k]}% of ordinary ground</p>}
                   {explain && <p className="hint mt-1">{EVIDENCE[k].meaning}</p>}
                 </li>
               );

@@ -79,6 +79,7 @@
   "models": {
     "porphyry_cu_au": {
       "name": "Porphyry copper",
+      "experimental": false,
       "elements": "Cu-Mo-Au",
       "description": "Large intrusion-centred systems: sericite and clay alteration with an oxidised, iron-stained cap.",
       "look_for": "A broad sericite zone with iron oxides, ideally passing outward to chlorite and epidote.",
@@ -95,6 +96,7 @@
     },
     "epithermal_au": {
       "name": "Epithermal gold",
+      "experimental": false,
       "elements": "Au-Ag",
       "description": "Shallow volcanic-hosted veins and breccias with alunite–kaolinite alteration and silica.",
       "look_for": "Alunite–kaolinite around resistant silica, along a structural trend.",
@@ -111,6 +113,7 @@
     },
     "lithium_pegmatite": {
       "name": "Lithium pegmatite",
+      "experimental": true,
       "elements": "Li-Cs-Ta",
       "description": "Evolved granitic dykes, mapped indirectly through mica, quartz and structure.",
       "look_for": "Mica and quartz responses aligned with lineaments near a granite margin.",
@@ -125,6 +128,7 @@
     },
     "iron_gossan": {
       "name": "Iron oxide",
+      "experimental": true,
       "elements": "Fe",
       "description": "Iron formation, hematite–goethite outcrop and gossan over oxidised sulfides.",
       "look_for": "Strong, continuous ferric response that follows bedding or structure.",
@@ -139,6 +143,7 @@
     },
     "vms_base_metals": {
       "name": "Volcanogenic massive sulfide",
+      "experimental": true,
       "elements": "Cu-Zn-Pb",
       "description": "Seafloor sulfide lenses with sericite–chlorite footwall alteration and gossan.",
       "look_for": "Gossan next to sericite and chlorite in volcanic rocks.",
@@ -153,5 +158,128 @@
         "lineament_intersections": 0.05
       }
     }
+  },
+  "ordinary": {
+    "places": 26,
+    "limits": {
+      "porphyry_cu_au": {
+        "index": 92.2,
+        "test_places": 29,
+        "false_alarms": 9
+      },
+      "epithermal_au": {
+        "index": 89.3,
+        "test_places": 29,
+        "false_alarms": 10
+      },
+      "lithium_pegmatite": {
+        "index": 91.5,
+        "test_places": 29,
+        "false_alarms": 8
+      },
+      "iron_gossan": {
+        "index": 89.8,
+        "test_places": 29,
+        "false_alarms": 10
+      },
+      "vms_base_metals": {
+        "index": 86.5,
+        "test_places": 29,
+        "false_alarms": 10
+      }
+    },
+    "deposits": [
+      {
+        "site": "los_azules",
+        "set": "development",
+        "model": "porphyry_cu_au",
+        "best_index": 98.4,
+        "stands_out": true
+      },
+      {
+        "site": "filo_del_sol",
+        "set": "development",
+        "model": "porphyry_cu_au",
+        "best_index": 97.9,
+        "stands_out": true
+      },
+      {
+        "site": "relincho",
+        "set": "held_out",
+        "model": "porphyry_cu_au",
+        "best_index": 97.1,
+        "stands_out": true
+      },
+      {
+        "site": "altar",
+        "set": "development",
+        "model": "porphyry_cu_au",
+        "best_index": 96.4,
+        "stands_out": true
+      },
+      {
+        "site": "el_morro",
+        "set": "held_out",
+        "model": "porphyry_cu_au",
+        "best_index": 94.5,
+        "stands_out": true
+      },
+      {
+        "site": "agua_rica",
+        "set": "held_out",
+        "model": "porphyry_cu_au",
+        "best_index": 94.1,
+        "stands_out": true
+      },
+      {
+        "site": "taca_taca",
+        "set": "development",
+        "model": "porphyry_cu_au",
+        "best_index": 91.1,
+        "stands_out": false
+      },
+      {
+        "site": "reko_diq",
+        "set": "held_out",
+        "model": "porphyry_cu_au",
+        "best_index": 42.3,
+        "stands_out": false
+      },
+      {
+        "site": "el_indio",
+        "set": "held_out",
+        "model": "epithermal_au",
+        "best_index": 97.6,
+        "stands_out": true
+      },
+      {
+        "site": "veladero",
+        "set": "held_out",
+        "model": "epithermal_au",
+        "best_index": 97.5,
+        "stands_out": true
+      },
+      {
+        "site": "pascua_lama",
+        "set": "held_out",
+        "model": "epithermal_au",
+        "best_index": 97.5,
+        "stands_out": true
+      },
+      {
+        "site": "goldfield",
+        "set": "development",
+        "model": "epithermal_au",
+        "best_index": 95.0,
+        "stands_out": true
+      },
+      {
+        "site": "cuprite",
+        "set": "development",
+        "model": "epithermal_au",
+        "best_index": 93.8,
+        "stands_out": true
+      }
+    ]
   }
 }

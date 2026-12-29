@@ -41,7 +41,7 @@ export default function LayerPanel({ result, layer, onLayer, opacity, onOpacity,
       {explain && info && <p className="hint">{info}</p>}
       {layer && <label className="block text-[13px]">Opacity<input type="range" min={0.1} max={1} step={0.05} value={opacity} onChange={(e) => onOpacity(+e.target.value)} className="block w-full" /></label>}
       <fieldset className="space-y-1"><legend className="sr-only">Overlays</legend>
-        {([['areas', 'Follow-up areas'], ['lineaments', 'Lineaments'], ['masked_ground', 'Ground not scored'], ['mined', 'Mapped mines']] as const).map(([k, label]) => (
+        {([['areas', 'Ranked areas'], ['lineaments', 'Lineaments'], ['masked_ground', 'Ground not scored'], ['mined', 'Mapped mines']] as const).map(([k, label]) => (
           <label key={k} className="flex items-center gap-2"><input type="checkbox" checked={overlays.includes(k)} onChange={() => toggle(k)} /> {label}</label>
         ))}
       </fieldset>

@@ -2,6 +2,7 @@ import Link from 'next/link';
 import EvidenceStack from '@/components/EvidenceStack';
 import BenchmarkChart from '@/components/BenchmarkChart';
 import { mean } from '@/lib/benchmark';
+import { ORDINARY } from '@/lib/models';
 import { SiteFooter, SiteHeader } from '@/components/SiteChrome';
 
 const USERS = [
@@ -21,7 +22,7 @@ export default function Home() {
         <section className="mx-auto grid max-w-[1240px] gap-x-16 gap-y-6 px-5 pt-12 pb-10 lg:grid-cols-[1.15fr_1fr] lg:items-end lg:pt-16">
           <h1 className="font-display text-[clamp(38px,5.4vw,64px)] font-semibold leading-[1.02] tracking-[-0.02em]">Find the ground worth walking</h1>
           <div>
-            <p className="max-w-[52ch] text-[18px] leading-relaxed text-soft">Outline an area, choose a deposit model, and get ranked places to follow up. GeoMiner reads free satellite data and shows the evidence behind each one.</p>
+            <p className="max-w-[52ch] text-[18px] leading-relaxed text-soft">Outline an area, choose a deposit model, and get ranked places to follow up. GeoMiner reads free satellite data and shows the evidence behind each one, or tells you nothing stands out.</p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link href="/app" className="btn-primary !min-h-12 !px-5 !text-[16px]">Open workbench</Link>
               <Link href="/app#example=cuprite" className="btn-plain !min-h-12 !px-5 !text-[16px]">Try the Cuprite example</Link>
@@ -65,6 +66,7 @@ export default function Home() {
           <dl className="space-y-6 text-[17px] leading-relaxed">
             <div><dt className="font-semibold">Anything under cover</dt><dd className="text-soft">Satellites read the top fraction of a millimetre. Soil, gravel, snow and forest hide the rock.</dd></div>
             <div><dt className="font-semibold">Ore itself</dt><dd className="text-soft">It maps alteration and staining that sometimes surround ore. Plenty of altered rock is barren.</dd></div>
+            <div><dt className="font-semibold">The difference between a lead and a find</dt><dd className="text-soft">It tells you when nothing stands out. But in our test of the porphyry copper model, {ORDINARY.limits.porphyry_cu_au.false_alarms} of {ORDINARY.limits.porphyry_cu_au.test_places} randomly chosen dry places also had something that did.</dd></div>
             <div><dt className="font-semibold">A probability</dt><dd className="text-soft">Scores compare ground inside one area. A score of 80 here and 80 elsewhere are not the same thing.</dd></div>
           </dl>
         </section>

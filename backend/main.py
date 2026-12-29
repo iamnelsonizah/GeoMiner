@@ -20,7 +20,7 @@ from analysis import EE_SLOTS, REFERENCE_BUFFER_M, Analysis, NoDataError, parall
 from baselines import PUBLIC_BASELINES
 from gee_service import get_map_tile_url, initialize_gee
 from prospectivity_model import (
-    COMMODITY_PROFILES, EVIDENCE, GROUPS, HEAT_PALETTE, describe_areas, extract_areas,
+    COMMODITY_PROFILES, EVIDENCE, GROUPS, HEAT_PALETTE, MIN_FOOTPRINT_HA, ORDINARY, describe_areas, extract_areas,
 )
 from rate_limiter import IPRateLimiter, RateLimitMiddleware
 from spectral_indices import NDVI_LIMIT, reflectance_vis
@@ -45,7 +45,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="GeoMiner API",
     description="Relative mineral prospectivity ranking from public satellite data",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -303,22 +303,31 @@ def generate_prospectivity(req: ExplorationRequest):
     cached = responses.get(key)
     if cached:
         return cached
+    limit = ORDINARY["limits"][req.commodity]
     try:
         a, _ = get_analysis(req)
-        areas = extract_areas(a.score, a.evidence.select(list(a.weights)), a.dem, a.masks["mined"], a.roi,
+        areas = extract_areas(a.score, a.evidence.select(list(a.weights)), a.raw.select(list(a.weights)), a.dem, a.masks["mined"], a.roi,
                               a.crs, a.cutoff, req.min_area_ha)
         jobs = {"areas": areas.getInfo}
         for name, (image, vis) in layer_images(a).items():
             jobs[f"tile:{name}"] = lambda image=image, vis=vis: get_map_tile_url(image.clip(a.roi), vis)
         got = parallel(jobs)
         described = describe_areas(got["areas"], a.weights, a.profile, a.cutoff,
-                                   req.exclude_mine_infrastructure, req.max_targets)
+                                   req.exclude_mine_infrastructure, req.max_targets, limit["index"])
     except Exception as error:
         raise as_http_error(error) from error
 
     warnings = list(a.warnings)
+    if a.profile["experimental"]:
+        warnings.insert(0, f"The {a.profile['name'].lower()} model is experimental. It has never been tested on known deposits.")
     if not described["targets"]:
         warnings.append("No follow-up area met the minimum size. Lower the minimum size or flag more ground.")
+    # Below this the flagged ground cannot reach the footprint the check needs.
+    checkable = a.area_ha * a.coverage["usable"] * req.top_percent / 100 >= MIN_FOOTPRINT_HA
+    if not checkable:
+        warnings.append("This area is too small to compare with ordinary ground. Outline a larger one, or flag more ground.")
+    if req.custom_weights:
+        warnings.append("The check against ordinary ground was set with the standard weights. With your own weights it is only a guide.")
     share = {k: round(100 * v, 1) for k, v in a.coverage.items()}
     result = {
         "status": "success",
@@ -335,6 +344,13 @@ def generate_prospectivity(req: ExplorationRequest):
             "aster_pct": round(100 * a.aster_coverage, 1),
         },
         "warnings": warnings,
+        "ordinary_check": {
+            "stands_out": sum(t["stands_out"] for t in described["targets"]),
+            "checkable": checkable, "min_footprint_ha": MIN_FOOTPRINT_HA,
+            "limit": limit["index"], "reference_places": ORDINARY["places"],
+            "test_places": limit["test_places"], "false_alarms": limit["false_alarms"],
+            "experimental": a.profile["experimental"],
+        },
         "run": {
             "engine_version": app.version,
             "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),

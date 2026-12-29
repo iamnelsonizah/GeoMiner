@@ -10,7 +10,8 @@ export async function checkServer(): Promise<ServerState> {
     const r = await fetch(`${API_URL}/health`, { signal: AbortSignal.timeout(15000) });
     if (!r.ok) return 'offline';
     const h = await r.json();
-    if (parseInt(h.version, 10) < 2 || Number.isNaN(parseInt(h.version, 10))) return 'outdated';
+    const [major, minor] = String(h.version).split('.').map(Number);
+    if (!(major > 2 || (major === 2 && minor >= 1))) return 'outdated';
     return h.gee_initialized ? 'ready' : 'offline';
   } catch { return 'offline'; }
 }

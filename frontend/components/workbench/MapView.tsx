@@ -150,11 +150,12 @@ export default function MapView(p: Props) {
       pmIgnore: true,
       style: (f) => {
         const on = f?.id === p.selectedId;
-        return { color: on ? '#ff7a45' : '#ffffff', weight: on ? 3.5 : 2, fillOpacity: 0, fill: true };
+        const plain = !f?.properties?.stands_out;
+        return { color: on ? '#ff7a45' : plain ? '#c9d2ce' : '#ffffff', weight: on ? 3.5 : plain ? 1.5 : 2.5, dashArray: plain ? '4 4' : undefined, fillOpacity: 0, fill: true };
       },
       onEachFeature: (f, layer) => {
         const id = String(f.id);
-        layer.bindTooltip(id, { permanent: true, direction: 'center', className: `area-label${id === p.selectedId ? ' is-selected' : ''}` });
+        layer.bindTooltip(id, { permanent: f.properties.stands_out || id === p.selectedId, direction: 'center', className: `area-label${id === p.selectedId ? ' is-selected' : ''}` });
         layer.on('click', () => { if (live.current.tool !== 'inspect') live.current.onSelect(id); });
       },
     }).addTo(m);

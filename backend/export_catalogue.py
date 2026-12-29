@@ -2,13 +2,14 @@
 import json
 from pathlib import Path
 
-from prospectivity_model import COMMODITY_PROFILES, EVIDENCE, GROUPS
+from prospectivity_model import COMMODITY_PROFILES, EVIDENCE, GROUPS, ORDINARY
 
 TARGET = Path(__file__).parent.parent / "frontend" / "lib"
 
 
 def catalogue() -> str:
-    data = {"groups": GROUPS, "evidence": EVIDENCE, "models": COMMODITY_PROFILES}
+    data = {"groups": GROUPS, "evidence": EVIDENCE, "models": COMMODITY_PROFILES,
+            "ordinary": {k: ORDINARY[k] for k in ("places", "limits", "deposits")}}
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 

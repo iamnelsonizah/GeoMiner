@@ -3,15 +3,15 @@
 import { useState } from 'react';
 import { ArrowLeft, Copy, Crosshair, Download, TriangleAlert, X } from 'lucide-react';
 import type { AnalysisResult, FieldNote, FieldNotes, FieldStatus, FollowUpArea, PointReading } from '@/lib/types';
-import { GROUPS } from '@/lib/models';
+
 import { formatHa, formatPoint } from '@/lib/geo';
 import { openReport, saveCsv, saveDxf, saveGeoJson, saveKml, saveSettings } from '@/lib/exports';
 import { EvidenceBars, ScoreRange, Spectrum } from './Charts';
 
 const TIERS: Record<number, string> = {
-  1: 'The main evidence and a second kind agree, and the result holds when the weights change.',
-  2: 'The main evidence is strong but stands alone, or depends on the exact weights.',
-  3: 'Carried by secondary evidence. Check last.',
+  1: 'Alteration and iron oxides are both unusual compared with ordinary ground, and the result holds when the weights change.',
+  2: 'Stronger than ordinary ground, but not in both kinds of evidence, or it depends on the exact weights.',
+  3: 'No stronger than ordinary dry ground elsewhere. It is only the strongest here.',
 };
 const FIELD: [FieldStatus, string][] = [['unchecked', 'Not checked'], ['supported', 'Supported'], ['rejected', 'Rejected']];
 
@@ -25,6 +25,8 @@ interface Props {
 
 export default function ResultsPanel(p: Props) {
   const { result: r } = p;
+  const found = r.ordinary_check.stands_out;
+  const judged = r.ordinary_check.checkable;
   const [tab, setTab] = useState<'areas' | 'ground'>('areas');
   if (p.reading) return <Reading reading={p.reading} result={r} explain={p.explain} onClose={p.onCloseReading} />;
   if (p.selected) return <Detail key={p.selected.target_id} {...p} area={p.selected} />;
@@ -32,7 +34,9 @@ export default function ResultsPanel(p: Props) {
   return (
     <div>
       <header className="p-5 pb-3">
-        <h2 className="font-display text-[22px] font-semibold leading-tight">{r.targets.length} {r.targets.length === 1 ? 'area' : 'areas'} to follow up</h2>
+        <h2 className="font-display text-[22px] font-semibold leading-tight">{!judged ? 'Too small to judge' : found === 0 ? 'Nothing stands out here' : `${found} ${found === 1 ? 'area stands' : 'areas stand'} out`}</h2>
+        {!judged && <p className="mt-2 text-[15px] leading-relaxed">There is not enough flagged ground to tell a real signal from chance. The ranking below only compares places inside your area.</p>}
+        {judged && found === 0 && <p className="mt-2 text-[15px] leading-relaxed">No area here is clearly stronger than ordinary dry ground. That does not prove the ground is barren: ore can be buried or give no surface signal.</p>}
         <p className="hint mt-1">{r.run.model_name}, {formatHa(r.coverage.area_ha)}. Scores rank ground within this area only. They are not probabilities.</p>
         {p.stale && <p className="mt-3 rounded-md bg-copper-wash px-3 py-2 text-[13px] text-copper">You have changed the settings since this run. Run again to update.</p>}
         {r.warnings.map((w) => (
@@ -52,11 +56,12 @@ export default function ResultsPanel(p: Props) {
 }
 
 function AreaList({ result: r, onSelect, notes, explain }: Props) {
-  return (
-    <div>
-      {explain && <p className="hint px-5 pt-3">The dot is the score. The bar behind it shows how far the score moves when the weights change by up to 30%. The tick is the cut-off.</p>}
+  const standing = r.targets.filter((t) => t.stands_out);
+  const ordinary = r.targets.filter((t) => !t.stands_out);
+  const c = r.ordinary_check;
+  const rows = (areas: FollowUpArea[]) => (
       <ul className="py-2">
-        {r.targets.map((t) => {
+        {areas.map((t) => {
           const status = notes[t.target_id]?.status;
           return (
             <li key={t.target_id}>
@@ -64,12 +69,25 @@ function AreaList({ result: r, onSelect, notes, explain }: Props) {
                 <span className="font-semibold tabular-nums">{t.target_id}</span>
                 <ScoreRange area={t} cutoff={r.run.score_cutoff} />
                 <span className="text-right font-semibold tabular-nums">{t.score.toFixed(0)}</span>
-                <span className="hint col-start-2 col-end-4">Tier {t.tier}, {formatHa(t.area_ha)}{t.agreeing_groups.length ? `, ${t.agreeing_groups.map((g) => GROUPS[g].toLowerCase()).join(' + ')}` : ''}{status && status !== 'unchecked' ? `. ${status === 'supported' ? 'Supported' : 'Rejected'} in the field` : ''}</span>
+                <span className="hint col-start-2 col-end-4">{t.stands_out ? `Tier ${t.tier}, ` : ''}{formatHa(t.area_ha)}{t.ordinary_index !== null ? `, beats ${t.ordinary_index.toFixed(0)}% of ordinary ground${t.too_small ? ', but small' : ''}` : ''}{status && status !== 'unchecked' ? `. ${status === 'supported' ? 'Supported' : 'Rejected'} in the field` : ''}</span>
               </button>
             </li>
           );
         })}
       </ul>
+  );
+  return (
+    <div>
+      {explain && standing.length > 0 && <p className="hint px-5 pt-3">The dot is the score within this area. The bar shows how far it moves when the weights change. The tick is the cut-off.</p>}
+      {explain && standing.length > 0 && <p className="hint px-5 pt-2">Standing out is not proof. In our test, {c.false_alarms} of {c.test_places} randomly chosen dry places also had something that stood out.</p>}
+      {standing.length > 0 && rows(standing)}
+      {ordinary.length > 0 && (
+        <details className="border-t border-line py-4 text-[14px]">
+          <summary className="px-5 font-medium">{ordinary.length} {ordinary.length === 1 ? 'area' : 'areas'} that {ordinary.length === 1 ? 'does' : 'do'} not stand out</summary>
+          <p className="hint mt-1 px-5">Among the strongest here, but unremarkable next to {c.reference_places} randomly chosen dry places, or too small to trust. To stand out, an area must beat {c.limit}% of that ground and cover {c.min_footprint_ha} ha.</p>
+          {rows(ordinary)}
+        </details>
+      )}
       {r.excluded_targets.length > 0 && (
         <details className="border-t border-line px-5 py-4 text-[14px]">
           <summary className="font-medium">{r.excluded_targets.length} set aside on mapped mines</summary>
@@ -122,10 +140,11 @@ function Detail({ area: a, result, onSelect, onZoom, notes, onNote, explain }: P
     <article className="p-5">
       <button className="-ml-1 flex items-center gap-1.5 text-[14px] text-malachite" onClick={() => onSelect(null)}><ArrowLeft size={16} aria-hidden /> All areas</button>
       <h2 className="mt-3 font-display text-[26px] font-semibold leading-tight">{a.target_id}</h2>
-      <p className="text-soft text-[14px]">{excluded ? `Set aside: ${a.mined_overlap_pct}% overlaps a mapped mine` : `Rank ${a.rank} of ${result.targets.length}, tier ${a.tier}`}</p>
-      {!excluded && <p className="hint mt-1">{TIERS[a.tier]}</p>}
+      <p className="text-soft text-[14px]">{excluded ? `Set aside: ${a.mined_overlap_pct}% overlaps a mapped mine` : `${a.stands_out ? `Stands out, tier ${a.tier}` : a.too_small ? 'Too small to stand out' : 'Ordinary ground'}. Rank ${a.rank} of ${result.targets.length}`}</p>
+      {!excluded && <p className="hint mt-1">{a.too_small ? `Unusual readings, but under ${result.ordinary_check.min_footprint_ha} ha. Patches this small often reach high values by chance.` : TIERS[a.tier]}</p>}
       <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-3 text-[14px]">
         <div><dt className="text-soft">Score</dt><dd className="font-display text-[28px] font-semibold leading-none tabular-nums">{a.score}<span className="text-[15px] text-soft"> of 100</span></dd></div>
+        <div><dt className="text-soft">Beats ordinary ground</dt><dd className="font-display text-[28px] font-semibold leading-none tabular-nums">{a.ordinary_index === null ? <span className="text-[15px]">Not compared</span> : `${a.ordinary_index.toFixed(0)}%`}</dd></div>
         <div><dt className="text-soft">With other weights</dt><dd className="pt-1 text-[16px] tabular-nums">{a.score_low} to {a.score_high}</dd></div>
         <div><dt className="text-soft">Size</dt><dd className="tabular-nums">{formatHa(a.area_ha)}</dd></div>
         <div><dt className="text-soft">Mean elevation</dt><dd className="tabular-nums">{a.elevation_m === null ? 'No data' : `${a.elevation_m.toLocaleString('en')} m`}</dd></div>
@@ -137,7 +156,7 @@ function Detail({ area: a, result, onSelect, onZoom, notes, onNote, explain }: P
       </div>
       <p className="mt-2 text-[13px] text-soft tabular-nums">{formatPoint(a.point)}</p>
       <h3 className="mt-6 mb-3 font-display text-[18px] font-semibold">Why it ranks here</h3>
-      <EvidenceBars values={a.evidence} contributions={a.contributions} weights={result.run.weights} explain={explain} />
+      <EvidenceBars values={a.evidence} contributions={a.contributions} ordinary={a.ordinary_ranks} weights={result.run.weights} explain={explain} />
       <h3 className="mt-6 font-display text-[18px] font-semibold">Field check</h3>
       <p className="hint">Yours to fill in. Saved in this browser and included in exports.</p>
       <div className="mt-2 flex gap-2" role="radiogroup" aria-label="Field check result">

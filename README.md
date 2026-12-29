@@ -20,6 +20,8 @@ Deposit models: porphyry copper, epithermal gold, lithium pegmatite, iron oxide,
 
 `backend/benchmark_results.json` records how known deposits rank against the ground around them, where 50 is chance. Seven held-out deposits is a small sample, and the lithium, iron and massive sulfide models have not been tested. The Methods page explains the test and its misses.
 
+Each area is also compared with randomly chosen dry ground elsewhere, so GeoMiner can report that nothing stands out. About one in three random places still raises an alarm, so an area that stands out is a lead to check, not a find.
+
 ## Run it locally
 
 Backend, from `backend/`:
@@ -44,6 +46,6 @@ Then open http://localhost:3000.
 
 ## Deploying
 
-Version 2 changed the API. Deploy the backend and frontend together: the new frontend will not run against a version 1 backend.
+Version 2 changed the API, and 2.1 added the check against ordinary ground. Deploy the backend and frontend together: the new frontend will not run against an older backend.
 
 Earth Engine's free tier is for noncommercial use. Company use needs a commercial Earth Engine registration.

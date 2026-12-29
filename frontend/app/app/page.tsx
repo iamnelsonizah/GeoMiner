@@ -160,7 +160,7 @@ export default function Workbench() {
   const blocked = !area ? 'Outline an area first' : ha > MAX_HA ? 'Area is too large' : ha < MIN_HA ? 'Area is too small' : server === 'offline' || server === 'outdated' ? 'Server unavailable' : null;
   const runButton = running
     ? <button className="btn-plain w-full" onClick={() => abort.current?.abort()}><Square size={14} aria-hidden /> Stop</button>
-    : <button className="btn-primary w-full !min-h-11 !text-[15px]" disabled={!!blocked} onClick={start}><Play size={16} aria-hidden /> {blocked ?? 'Find follow-up areas'}</button>;
+    : <button className="btn-primary w-full !min-h-11 !text-[15px]" disabled={!!blocked} onClick={start}><Play size={16} aria-hidden /> {blocked ?? 'Analyse this area'}</button>;
 
   return (
     <div className="fixed inset-0 flex h-[100dvh] flex-col bg-sheet">

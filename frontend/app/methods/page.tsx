@@ -3,7 +3,7 @@ import Link from 'next/link';
 import BenchmarkChart from '@/components/BenchmarkChart';
 import benchmark, { mean } from '@/lib/benchmark';
 import { SiteFooter, SiteHeader } from '@/components/SiteChrome';
-import { EVIDENCE, GROUPS, MODELS } from '@/lib/models';
+import { EVIDENCE, GROUPS, MODELS, ORDINARY } from '@/lib/models';
 import { DATA_CREDITS } from '@/lib/exports';
 
 export const metadata: Metadata = { title: 'Methods and accuracy | GeoMiner', description: 'How GeoMiner turns satellite data into ranked areas, how it was tested, and where it fails.' };
@@ -15,6 +15,7 @@ const STEPS = [
   ['Measure each line of evidence', 'Band ratios isolate the wavelengths where mineral groups absorb. ASTER readings are calibrated scene by scene first. Lineaments are straight, continuous breaks found on shaded relief at 60 m.'],
   ['Put layers on one scale', 'Each layer runs from 0 at its 2nd percentile to 1 at its 98th, measured over your area plus a 5 km margin. This is why scores cannot be compared between areas.'],
   ['Combine and outline', 'Layers are added using the model’s weights. The top 5% of scored ground is outlined, unless you choose another share, and small patches are dropped.'],
+  ['Compare with ordinary ground', `The strongest 5% of a dull area is still dull. So each outlined area’s raw readings are compared with ${ORDINARY.places} randomly chosen dry, hilly places around the world. Rare readings count for more, so one exceptional mineral is not averaged away. An area must beat the model’s limit and cover at least 25 ha. If none does, the result is “Nothing stands out here”.`],
   ['Test the ranking', 'Each area is scored again 400 times with every weight moved by up to 30%. The range shows how much depends on the weights. It does not include measurement error.'],
 ];
 
@@ -53,6 +54,25 @@ export default function Methods() {
           </ul>
         </section>
 
+        <section id="false-alarms" className="mt-20">
+          <h2 className={H2}>How often it raises a false alarm</h2>
+          <div className="mt-4 max-w-[70ch] space-y-3 text-[16px] leading-relaxed text-soft">
+            <p>We set each limit so that something stands out in about one in five of the {ORDINARY.places} reference places. We then ran different random places that were kept back, and counted how often something still stood out. It came out nearer one in three, so treat an area that stands out as a lead to check, not a find.</p>
+            <p>These places were chosen at random, not proven barren, so a few alarms may be real alteration. They are all dry and hilly. The check says little about wet, flat or deeply weathered country.</p>
+          </div>
+          <div className="mt-6 overflow-x-auto">
+            <table className="w-full min-w-[620px] max-w-[860px] text-[15px]">
+              <thead><tr className="border-b-2 border-ink text-left align-bottom"><th className="py-2 pr-4">Model</th><th className="py-2 pl-3 text-right">Must beat</th><th className="py-2 pl-3 text-right">Random places flagged</th><th className="py-2 pl-3 text-right">Known deposit areas flagged</th></tr></thead>
+              <tbody>{used.map((k) => {
+                const l = ORDINARY.limits[k];
+                const d = ORDINARY.deposits.filter((x) => x.model === k);
+                return <tr key={k} className="border-b border-line"><th scope="row" className="py-2.5 pr-4 text-left font-medium">{MODELS[k].name}</th><td className="py-2.5 pl-3 text-right tabular-nums">{l.index}%</td><td className="py-2.5 pl-3 text-right tabular-nums">{l.false_alarms} of {l.test_places}</td><td className="py-2.5 pl-3 text-right tabular-nums">{d.length ? `${d.filter((x) => x.stands_out).length} of ${d.length}` : <span className="text-copper">Not tested</span>}</td></tr>;
+              })}</tbody>
+            </table>
+          </div>
+          <p className="mt-4 max-w-[70ch] text-[15px] leading-relaxed text-soft">A deposit counts as flagged when anything in its window of about 20 by 20 km stands out, which may not be the deposit itself. Taca Taca and Reko Diq were not flagged. The limits were set with 5% of ground flagged in areas of about 390 km².</p>
+        </section>
+
         <section className="mt-20">
           <h2 className={H2}>Evidence layers and weights</h2>
           <p className="mt-3 max-w-[70ch] text-[16px] leading-relaxed text-soft">Weights are a judgement, informed by the tuning sites for porphyry and epithermal deposits only. You can change them in the workbench. If ASTER covers less than 85% of the usable ground, its share moves to the Sentinel-2 hydroxyl ratio and the run says so.</p>
@@ -73,12 +93,12 @@ export default function Methods() {
         </section>
 
         <section className="mt-20 grid gap-x-14 gap-y-8 md:grid-cols-2">
-          <div><h2 className={H2}>What each model can miss</h2><dl className="mt-5 space-y-4 text-[16px] leading-relaxed">{used.map((k) => <div key={k}><dt className="font-semibold">{MODELS[k].name}</dt><dd className="text-soft">{MODELS[k].limits}</dd></div>)}</dl></div>
+          <div><h2 className={H2}>What each model can miss</h2><dl className="mt-5 space-y-4 text-[16px] leading-relaxed">{used.map((k) => <div key={k}><dt className="font-semibold">{MODELS[k].name}{MODELS[k].experimental && <span className="font-normal text-copper"> (experimental)</span>}</dt><dd className="text-soft">{MODELS[k].limits}{MODELS[k].experimental && ' Never tested on known deposits.'}</dd></div>)}</dl></div>
           <div><h2 className={H2}>Reading the tiers</h2>
             <dl className="mt-5 space-y-4 text-[16px] leading-relaxed">
-              <div><dt className="font-semibold">Tier 1</dt><dd className="text-soft">The model’s main group of evidence and a second group both average 60 or more, and the area stays above the cut-off in at least 80% of the weight trials.</dd></div>
-              <div><dt className="font-semibold">Tier 2</dt><dd className="text-soft">The main group averages 60 or more, without the rest.</dd></div>
-              <div><dt className="font-semibold">Tier 3</dt><dd className="text-soft">The main group is below 60. Other evidence carries the score.</dd></div>
+              <div><dt className="font-semibold">Tier 1</dt><dd className="text-soft">It stands out, alteration and iron oxides each beat 80% of ordinary ground, and it stays above the cut-off in at least 80% of the weight trials. Experimental models cannot reach this tier.</dd></div>
+              <div><dt className="font-semibold">Tier 2</dt><dd className="text-soft">It stands out from ordinary ground, without the rest.</dd></div>
+              <div><dt className="font-semibold">Tier 3</dt><dd className="text-soft">Shown as ordinary ground. It is the strongest here, but no stronger than dry ground elsewhere.</dd></div>
             </dl></div>
         </section>
 

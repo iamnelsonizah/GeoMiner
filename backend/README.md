@@ -11,6 +11,7 @@ FastAPI service that runs the analysis on Google Earth Engine.
 | `structural_service.py` | Lineaments from shaded relief |
 | `prospectivity_model.py` | Deposit models, scoring, tiers, outlines |
 | `benchmark.py` | Scores known deposits. Results are in `benchmark_results.json` |
+| `background.py`, `grids.py`, `calibrate.py` | Set the "stands out" limits from random dry ground. Results are in `ordinary_ground.json` |
 | `export_catalogue.py` | Writes the model and benchmark data the frontend uses |
 
 ## Tests
@@ -32,9 +33,10 @@ python test_regression.py
 
 1. Edit `prospectivity_model.py` or `spectral_indices.py`.
 2. Run `python benchmark.py` and update `benchmark_results.json`.
-3. Run `python export_catalogue.py` so the frontend shows the same numbers.
+3. Recalibrate if a formula or weight changed: see the top of `calibrate.py`. It needs numpy and scipy, which the server does not.
+4. Run `python export_catalogue.py` so the frontend shows the same numbers.
 
-Do not tune weights to improve the held-out sites. That would remove the only fair test.
+Do not tune weights or limits to improve the held-out sites or the kept-back random places. That would remove the only fair test.
 
 ## Settings
 

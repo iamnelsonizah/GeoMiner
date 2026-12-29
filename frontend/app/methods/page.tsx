@@ -5,6 +5,7 @@ import benchmark, { mean } from '@/lib/benchmark';
 import { SiteFooter, SiteHeader } from '@/components/SiteChrome';
 import { EVIDENCE, GROUPS, MODELS, ORDINARY } from '@/lib/models';
 import { DATA_CREDITS } from '@/lib/exports';
+import { CONTEXT_CREDITS } from '@/lib/context';
 
 export const metadata: Metadata = { title: 'Methods and accuracy | GeoMiner', description: 'How GeoMiner turns satellite data into ranked areas, how it was tested, and where it fails.' };
 
@@ -105,6 +106,9 @@ export default function Methods() {
         <section className="mt-20 max-w-[75ch]">
           <h2 className={H2}>Data and citation</h2>
           <ul className="mt-5 space-y-2 text-[15px] leading-relaxed text-soft">{DATA_CREDITS.map((d) => <li key={d}>{d}</li>)}</ul>
+          <h3 className="mt-8 text-[17px] font-semibold">Shown for context, not scored</h3>
+          <ul className="mt-3 space-y-2 text-[15px] leading-relaxed text-soft">{CONTEXT_CREDITS.map((d) => <li key={d}>{d}</li>)}</ul>
+          <p className="mt-3 text-[15px] leading-relaxed text-soft">Geological maps range from detailed local surveys to world overviews. MRDS is strongest in the United States, has had no systematic updates since 2011, and misses many deposits, so an empty map is not evidence of barren ground. Using these layers, or opening a ranked area, sends its location to Macrostrat or the map service that hosts the USGS data.</p>
           <p className="mt-6 text-[16px] leading-relaxed">When you publish a result, cite the data sources above and include the run record from the download menu. It holds every setting needed to repeat the analysis.</p>
           <Link href="/app" className="btn-primary mt-8">Open workbench</Link>
         </section>

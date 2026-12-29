@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowLeft, Copy, Crosshair, Download, TriangleAlert, X } from 'lucide-react';
 import type { AnalysisResult, FieldNote, FieldNotes, FieldStatus, FollowUpArea, PointReading } from '@/lib/types';
 
 import { formatHa, formatPoint } from '@/lib/geo';
 import { openReport, saveCsv, saveDxf, saveGeoJson, saveKml, saveSettings } from '@/lib/exports';
+import { rockAt, type Rock } from '@/lib/context';
 import { EvidenceBars, ScoreRange, Spectrum } from './Charts';
 
 const TIERS: Record<number, string> = {
@@ -133,6 +134,27 @@ function EvidenceWeights({ weights }: { weights: Record<string, number> }) {
   return <div className="mt-2"><EvidenceBars weights={weights} explain={false} values={Object.fromEntries(Object.entries(weights).map(([k, v]) => [k, Math.round(v * 100)]))} /></div>;
 }
 
+function MappedRock({ point: [lat, lon], explain }: { point: [number, number]; explain: boolean }) {
+  const [rock, setRock] = useState<Rock | null | 'loading' | 'failed'>('loading');
+  useEffect(() => {
+    let live = true;
+    rockAt(lat, lon).then((r) => live && setRock(r), () => live && setRock('failed'));
+    return () => { live = false; };
+  }, [lat, lon]);
+  return (
+    <section className="mt-6 text-[14px]">
+      <h3 className="font-display text-[18px] font-semibold">Mapped rock</h3>
+      {rock === 'loading' ? <p className="text-soft">Looking up the geological map…</p> : rock === 'failed' ? <p className="text-soft">The geological map did not answer. Open this area again to retry.</p>
+        : !rock ? <p className="text-soft">No rock is mapped at this point.</p> : <>
+          <p className="mt-1 text-[15px]">{rock.name}{rock.age && `, ${rock.age}`}</p>
+          {rock.kind && <p className="text-soft">{rock.kind}</p>}
+          <p className="hint mt-1">{rock.detail && `${rock.detail}. `}{explain && 'Read at the location above. It is not part of the score.'}</p>
+          {rock.source && <details className="hint mt-1"><summary>Source map</summary><p className="mt-1">{rock.source} Via Macrostrat, CC BY 4.0.</p></details>}
+        </>}
+    </section>
+  );
+}
+
 function Detail({ area: a, result, onSelect, onZoom, notes, onNote, explain }: Props & { area: FollowUpArea }) {
   const [copied, setCopied] = useState(false);
   const field = notes[a.target_id] ?? { status: 'unchecked' as const, note: '' };
@@ -156,6 +178,7 @@ function Detail({ area: a, result, onSelect, onZoom, notes, onNote, explain }: P
         <button className="btn-plain" onClick={() => navigator.clipboard.writeText(a.point.join(', ')).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); })}><Copy size={16} aria-hidden /> {copied ? 'Copied' : 'Copy location'}</button>
       </div>
       <p className="mt-2 text-[13px] text-soft tabular-nums">{formatPoint(a.point)}</p>
+      <MappedRock key={a.point.join()} point={a.point} explain={explain} />
       <h3 className="mt-6 mb-3 font-display text-[18px] font-semibold">Why it ranks here</h3>
       <EvidenceBars values={a.evidence} contributions={a.contributions} ordinary={a.ordinary_ranks} weights={result.run.weights} explain={explain} />
       <h3 className="mt-6 font-display text-[18px] font-semibold">Field check</h3>

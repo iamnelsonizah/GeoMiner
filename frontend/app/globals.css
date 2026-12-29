@@ -54,6 +54,9 @@ input[type="range"], input[type="checkbox"], input[type="radio"] { accent-color:
 }
 .area-label::before { display: none; }
 .area-label.is-selected { background: var(--color-copper); }
+.map-note { font: 400 13px/1.4 var(--font-sans); }
+.map-note strong { font-weight: 600; font-size: 14px; }
+.map-note p { margin: 2px 0 0; }
 .map-inspect .leaflet-container, .map-inspect .leaflet-interactive { cursor: crosshair; }
 
 @media (prefers-reduced-motion: reduce) {

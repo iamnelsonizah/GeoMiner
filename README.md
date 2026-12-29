@@ -13,6 +13,8 @@ It is a screening tool. Scores compare ground within one area. They are not prob
 | Copernicus GLO-30 elevation | Shaded relief and lineaments |
 | ESA WorldCover | Masking water, buildings and cropland |
 | Mining polygons (Maus et al. 2022) | Setting aside ground that is already mined |
+| Macrostrat geological maps | Shown for context, not scored |
+| USGS Mineral Resources Data System | Known deposits, shown for context, not scored |
 
 Deposit models: porphyry copper, epithermal gold, lithium pegmatite, iron oxide, volcanogenic massive sulfide.
 

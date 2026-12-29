@@ -7,11 +7,12 @@ import { ChevronDown, Layers, Link2, Map as MapIcon, MousePointerClick, Play, Sl
 import Logo from '@/components/Logo';
 import SetupPanel from '@/components/workbench/SetupPanel';
 import ResultsPanel from '@/components/workbench/ResultsPanel';
-import LayerPanel, { Ramp, isRamped, layerName } from '@/components/workbench/LayerPanel';
+import LayerPanel, { Ramp, isRamped, layerName, type DepositState } from '@/components/workbench/LayerPanel';
 import PlaceSearch from '@/components/workbench/PlaceSearch';
 import type { Basemap, DrawState, Tool, View } from '@/components/workbench/MapView';
 import { checkServer, geotiffLink, inspectPoint, loadExample, runAnalysis, type ServerState } from '@/lib/api';
 import { areaHa, boundsOf, fromBbox, parseBoundary, formatHa } from '@/lib/geo';
+import { knownDeposits, type Deposits } from '@/lib/context';
 import { EXAMPLES, MODELS, type Example } from '@/lib/models';
 import { MAX_HA, MIN_HA, decodeShare, defaultSettings, encodeShare, settingsOf, toPayload } from '@/lib/settings';
 import type { AnalysisResult, AreaGeometry, FieldNote, FieldNotes, FollowUpArea, PointReading, Settings } from '@/lib/types';
@@ -42,6 +43,7 @@ export default function Workbench() {
   const [layer, setLayer] = useState<string | null>('score');
   const [opacity, setOpacity] = useState(0.7);
   const [overlays, setOverlays] = useState<string[]>(['areas']);
+  const [found, setFound] = useState<{ area: AreaGeometry; deposits: Deposits | null } | null>(null);
   const [basemap, setBasemap] = useState<Basemap>('satellite');
   const [layersOpen, setLayersOpen] = useState(false);
   const [drawState, setDrawState] = useState<DrawState>('idle');
@@ -86,6 +88,18 @@ export default function Workbench() {
       if (id === exampleSeq.current) setMessage('The saved result did not load. Choose Analyse this area to run it instead.');
     }
   }, [goTo, show]);
+
+  // Known deposits are looked up only when someone turns them on.
+  const depositArea = run && overlays.includes('deposits') ? run.area : null;
+  useEffect(() => {
+    if (!depositArea) return;
+    let live = true;
+    knownDeposits(depositArea).then((deposits) => live && setFound({ area: depositArea, deposits }), () => live && setFound({ area: depositArea, deposits: null }));
+    return () => { live = false; };
+  }, [depositArea]);
+  const here = depositArea && found?.area === depositArea ? found : null;
+  const depositState: DepositState | null = !depositArea ? null : !here ? { status: 'loading' } : !here.deposits ? { status: 'failed' }
+    : { status: 'ready', count: here.deposits.list.length, more: here.deposits.more };
 
   // Restore saved preferences and any shared link once the browser is available.
   useEffect(() => {
@@ -211,7 +225,7 @@ export default function Workbench() {
         <main className={`${pane === 'map' ? 'block' : 'hidden'} relative min-w-0 flex-1 lg:block`}>
           <div className="absolute inset-0 z-0">
             <MapView area={area} onArea={(g) => takeArea(g, false)} tool={tool} onToolDone={() => setTool('pan')} onInspect={onInspect} inspectPoint={point}
-              result={run?.result ?? null} layer={layer} opacity={opacity} overlays={overlays} selectedId={selected?.target_id ?? null} onSelect={select} basemap={basemap} view={view} onDrawState={setDrawState} />
+              result={run?.result ?? null} layer={layer} opacity={opacity} overlays={overlays} deposits={here?.deposits?.list ?? null} selectedId={selected?.target_id ?? null} onSelect={select} basemap={basemap} view={view} onDrawState={setDrawState} />
           </div>
           <div className="pointer-events-none absolute inset-3 z-10 flex flex-col items-start gap-2">
             <div className="pointer-events-auto w-full max-w-[300px] relative z-20"><PlaceSearch onGo={goTo} /></div>
@@ -221,7 +235,7 @@ export default function Workbench() {
                   <Layers size={16} aria-hidden /><span className="min-w-0 flex-1 truncate">{layersOpen ? 'Map layers' : layer ? layerName(layer) : 'Basemap only'}</span><ChevronDown size={16} className={layersOpen ? 'rotate-180' : ''} aria-hidden />
                 </button>
                 {!layersOpen && isRamped(layer) && <div className="px-3 pb-2"><Ramp /></div>}
-                {layersOpen && <div className="px-3 pb-3"><LayerPanel result={run.result} layer={layer} onLayer={setLayer} opacity={opacity} onOpacity={setOpacity} overlays={overlays} onOverlays={setOverlays} basemap={basemap} onBasemap={setBasemap} explain={explain} /></div>}
+                {layersOpen && <div className="px-3 pb-3"><LayerPanel result={run.result} layer={layer} onLayer={setLayer} opacity={opacity} onOpacity={setOpacity} overlays={overlays} onOverlays={setOverlays} basemap={basemap} onBasemap={setBasemap} explain={explain} deposits={depositState} /></div>}
               </div>
             )}
             {run && (
@@ -232,6 +246,7 @@ export default function Workbench() {
             {tool === 'rectangle' && <Tip>Click two opposite corners.</Tip>}
             {tool === 'polygon' && <Tip>Click each corner. Click the first one again to finish.</Tip>}
             {tool === 'inspect' && <Tip>{inspecting ? 'Reading this point…' : 'Click inside the area to read its measurements.'}</Tip>}
+            {tool === 'pan' && run && !running && !layersOpen && layer === 'geology' && <Tip>Click the map to name the rock.</Tip>}
             {!running && run && drawState === 'drawing' && <Tip>Drawing the layer…</Tip>}
             {!running && run && drawState === 'failed' && <Tip>Parts of this layer did not load. Gaps are missing pictures, not weak ground. Move the map to try again.</Tip>}
             {running && <Progress since={startedAt} />}

@@ -5,6 +5,7 @@ import L from 'leaflet';
 import '@geoman-io/leaflet-geoman-free';
 import type { AnalysisResult, AreaGeometry } from '@/lib/types';
 import { boundsOf, polygonsOf } from '@/lib/geo';
+import { GEOLOGY_CREDIT, GEOLOGY_TILES, rockAt, type Deposit } from '@/lib/context';
 
 export type Tool = 'pan' | 'rectangle' | 'polygon' | 'inspect';
 export type Basemap = 'satellite' | 'topo' | 'street';
@@ -57,6 +58,60 @@ function evidenceLayer(url: string, area: AreaGeometry, options: L.TileLayerOpti
   return picture;
 }
 
+/** Where only a generalised map exists the source has no close-up tiles, so the nearest coarser one is enlarged. */
+const COARSEST_ROCK_ZOOM = 3;
+const rockTiles = new Map<string, Promise<HTMLImageElement | null>>();
+function rockTile(z: number, x: number, y: number): Promise<HTMLImageElement | null> {
+  const url = GEOLOGY_TILES.replace('{z}', `${z}`).replace('{x}', `${x}`).replace('{y}', `${y}`);
+  const known = rockTiles.get(url);
+  if (known) return known;
+  const tile = new Promise<HTMLImageElement | null>((done) => {
+    const img = new Image();
+    img.onload = () => done(img);
+    img.onerror = () => done(null);
+    img.src = url;
+  });
+  if (rockTiles.size > 600) rockTiles.clear();
+  rockTiles.set(url, tile);
+  return tile;
+}
+async function drawRocks(canvas: HTMLCanvasElement, at: L.Coords): Promise<boolean> {
+  const span = 2 ** at.z;
+  const x = ((at.x % span) + span) % span;
+  for (let up = 0; at.z - up >= COARSEST_ROCK_ZOOM; up++) {
+    const img = await rockTile(at.z - up, x >> up, at.y >> up);
+    if (!img) continue;
+    const part = img.naturalWidth / 2 ** up;
+    const offset = (v: number) => (v - ((v >> up) << up)) * part;
+    canvas.getContext('2d')?.drawImage(img, offset(x), offset(at.y), part, part, 0, 0, canvas.width, canvas.height);
+    return true;
+  }
+  return false;
+}
+const RockLayer = L.GridLayer.extend({
+  createTile(at: L.Coords, done: L.DoneCallback) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 512;
+    drawRocks(canvas, at).then((ok) => done(ok ? undefined : new Error('no rock map'), canvas));
+    return canvas;
+  },
+}) as unknown as new (options: L.TileLayerOptions) => L.GridLayer;
+
+/** Popup text comes from outside databases, so it is only ever added as text. */
+function lines(title: string, rows: string[], link?: { href: string; text: string } | null): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'map-note';
+  const head = document.createElement('strong');
+  head.textContent = title;
+  box.append(head, ...rows.filter(Boolean).map((r) => { const p = document.createElement('p'); p.textContent = r; return p; }));
+  if (link) {
+    const a = document.createElement('a');
+    a.href = link.href; a.textContent = link.text; a.target = '_blank'; a.rel = 'noreferrer';
+    box.append(a);
+  }
+  return box;
+}
+
 export interface View { key: number; bounds: Bounds }
 
 interface Props {
@@ -64,7 +119,7 @@ interface Props {
   tool: Tool; onToolDone: () => void; onInspect: (lat: number, lon: number) => void; inspectPoint: [number, number] | null;
   result: AnalysisResult | null; layer: string | null; opacity: number; overlays: string[];
   selectedId: string | null; onSelect: (id: string) => void;
-  basemap: Basemap; view: View; onDrawState: (s: DrawState) => void;
+  deposits: Deposit[] | null; basemap: Basemap; view: View; onDrawState: (s: DrawState) => void;
 }
 
 export default function MapView(p: Props) {
@@ -82,6 +137,7 @@ export default function MapView(p: Props) {
     L.control.zoom({ position: 'bottomright' }).addTo(m);
     L.control.scale({ position: 'bottomright', imperial: false }).addTo(m);
     m.createPane('evidence').style.zIndex = '300';
+    m.createPane('deposits').style.zIndex = '450';
     m.on('pm:create', (ev) => {
       const g = (ev.layer as L.Polygon).toGeoJSON().geometry as AreaGeometry;
       m.removeLayer(ev.layer);
@@ -135,7 +191,7 @@ export default function MapView(p: Props) {
   }, [p.area]);
 
   const raster = p.layer && p.result ? p.result.layers[p.layer] : null;
-  const tile = useRef<L.TileLayer | L.ImageOverlay | null>(null);
+  const tile = useRef<L.GridLayer | L.ImageOverlay | null>(null);
   const layerBounds = p.result?.run.geometry;
   useEffect(() => {
     const m = map.current; if (!m || !raster || !layerBounds) return;
@@ -144,6 +200,38 @@ export default function MapView(p: Props) {
     return () => { t.remove(); tile.current = null; };
   }, [raster, layerBounds]);
   useEffect(() => { tile.current?.setOpacity(p.opacity); }, [p.opacity]);
+
+  const geology = p.layer === 'geology';
+  useEffect(() => {
+    const m = map.current; if (!m || !geology) return;
+    const t = new RockLayer({ pane: 'evidence', attribution: GEOLOGY_CREDIT, maxNativeZoom: 14, maxZoom: 19, opacity: live.current.opacity }).addTo(m);
+    tile.current = t;
+    let popup: L.Popup | null = null;
+    const ask = async (ev: L.LeafletMouseEvent) => {
+      if (live.current.tool !== 'pan') return;
+      const at = ev.latlng.wrap();
+      const mine = popup = L.popup({ maxWidth: 260 }).setLatLng(ev.latlng).setContent(lines('Reading the map…', [])).openOn(m);
+      let content: HTMLElement;
+      try {
+        const rock = await rockAt(at.lat, at.lng);
+        content = rock ? lines(rock.name, [rock.kind, rock.age, rock.detail]) : lines('No rock mapped here', []);
+      } catch { content = lines('The rock map did not answer', ['Click again in a moment.']); }
+      if (popup === mine) mine.setContent(content);
+    };
+    m.on('click', ask);
+    return () => { m.off('click', ask); popup?.remove(); popup = null; t.remove(); tile.current = null; };
+  }, [geology]);
+
+  useEffect(() => {
+    const m = map.current; if (!m || !p.deposits?.length) return;
+    const g = L.layerGroup(p.deposits.map((d) => L.circleMarker(d.point, {
+      pane: 'deposits', radius: 5, color: '#13201c', weight: 1.5, fillColor: d.mined ? '#ffd23f' : '#ffffff', fillOpacity: 1, bubblingMouseEvents: false, pmIgnore: true,
+    }).bindTooltip(d.name).on('click', (ev) => {
+      if (live.current.tool === 'inspect') live.current.onInspect(ev.latlng.lat, ev.latlng.lng);
+      else L.popup({ maxWidth: 260 }).setLatLng(d.point).setContent(lines(d.name, [d.commodities, d.status], d.url ? { href: d.url, text: 'USGS record' } : null)).openOn(m);
+    }))).addTo(m);
+    return () => { g.remove(); };
+  }, [p.deposits]);
 
   const overlayUrls = p.result ? p.overlays.map((k) => p.result!.layers[k]).filter(Boolean).join('\n') : '';
   useEffect(() => {

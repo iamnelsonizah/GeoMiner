@@ -46,6 +46,14 @@ npm install && NEXT_PUBLIC_BACKEND_URL=http://localhost:8000 npm run dev
 
 Then open http://localhost:3000.
 
+## Checks
+
+GitHub runs the backend tests, lint and the site build on every push (`.github/workflows/checks.yml`). They report problems but do not hold back a deployment. The known-deposit test needs Earth Engine, so run it by hand from `backend/` after changing the scoring:
+
+```bash
+python test_regression.py
+```
+
 ## Saved examples
 
 The five examples open from results saved in `frontend/public/examples`, so they need no Earth Engine quota. After changing the engine, the models or `frontend/lib/examples.json`, save them again from `backend/` (needs Earth Engine access and `cwebp`):
